@@ -8,5 +8,4 @@ for issue operations, wayfinder sub-issues, dependencies, claims and resolution.
 
 **PRs as a request surface: no.**
 
-`engineering:FIX-QUEUE.tsv` remains the cross-repository coordination queue.
 Use existing task/gate evidence and issue links; do not create a parallel local tracker.

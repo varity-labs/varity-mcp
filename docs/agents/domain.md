@@ -1,6 +1,6 @@
 # Domain docs
 
-The stdio package is active; hosted MCP and its HTTP/OAuth/container code are retired and absent under engineering:CLAUDE.md.
+The stdio package is active; hosted MCP and its HTTP/OAuth/container code are retired and absent (engineering:architecture/CHANGE-IMPACT.md, MCP interface row).
 
 Use the existing `ARCHITECTURE.md` ownership map and the code routes below.
 Cross-repository decisions: `engineering:architecture/DECISIONS.md`; topology: `engineering:architecture/likec4/`. Resolve repository IDs through `engineering:repos.yaml`.

@@ -4,7 +4,7 @@ Status: current implementation map
 Scope: stable ownership, interfaces, adapters, state, security, failures, and tests
 
 This repository is the public stdio MCP adapter for Varity. Cross-repository
-concept ownership is routed by `varity-engineering/architecture/CHANGE-IMPACT.md`;
+concept ownership is routed by `engineering:architecture/CHANGE-IMPACT.md`;
 source and tests here own the package's executable behavior. Live versions,
 pricing, deployment state, and supported capability come from their executable
 owners rather than copied prose.

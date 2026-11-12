@@ -8,16 +8,17 @@ billing policy, or a second embedded-consumption path.
 ## Read first
 
 Cross-repository authority lives in the `varity-engineering` control
-repository, checked out at `/home/macoding/varity-v2/varity-engineering/`
-on this host. Read its `CLAUDE.md` for current scope and retirement rules:
+repository (`engineering:` paths below; resolve the checkout through the
+workspace runtime route, not a primary-checkout path):
 
-1. Control `architecture/CHANGE-IMPACT.md` for concept ownership and
-   `repos.yaml` for repository topology. `CURRENT-STATE.md` is dated evidence only.
+1. `engineering:architecture/CHANGE-IMPACT.md` for concept ownership, including
+   the retirement of hosted MCP (MCP interface row), and `engineering:repos.yaml`
+   for repository topology.
 2. [ARCHITECTURE.md](ARCHITECTURE.md) for this repository's transports, adapter
    seams, state, auth, failure semantics, and test surface.
-3. `varity-engineering/POSITIONING.md` before editing tool descriptions or
+3. `engineering:POSITIONING.md` before editing tool descriptions or
    responses.
-4. `varity-engineering/PRICING.md` before editing cost behavior.
+4. `engineering:PRICING.md` before editing cost behavior.
 
 Do not copy live backend versions, release history, gate status, or pricing into
 this repository. Executable owners, current remote defaults, exact deployed
@@ -36,10 +37,6 @@ refs, CI receipts, and fresh live evidence own those facts.
   processes; in stdio mode this is the invoking user's machine.
 - The MCP never calls provider, static-storage, db-proxy, credential-proxy, or
   billing internals directly.
-
-The older statement that every deploy operation shells to `varitykit` is too
-broad. Preserve both real adapter seams unless a separately reviewed change
-migrates callers and proves behavior through their interfaces.
 
 ## Commands
 
