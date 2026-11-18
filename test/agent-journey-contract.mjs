@@ -177,7 +177,7 @@ test("an undeclared argument is refused with the accepted names", async () => {
 // omitted). The other two are the FX-1 gateway's anonymous and keyed answers
 // for an owner holding 3 active static sites.
 const LIVE_1_14_185_STATIC = {"profile":"static-site","verified":"2026-07-30","mode":"static","currency":"USD","monthly_max_usd":0,"free":true,"free_sites_included":3,"additional_site_monthly_usd":1,"active_static_sites":0,"billing_model":"free_static","billing_note":"First 3 static sites free, then $1/month per site","pricing_policy_version":"managed-cloud-presets-v1-2026-07-30","comparison":{"available":false}};
-const ANONYMOUS_STATIC_ESTIMATE = {"profile":"static-site","verified":"2026-07-30","mode":"static","currency":"USD","monthly_max_usd":0,"free":true,"free_sites_included":3,"additional_site_monthly_usd":1,"active_static_sites":null,"billing_model":"free_static","billing_note":"Whether this site is free depends on your account. First 3 static sites are free, then $1/month per site. Send your deploy key to price it for your account.","pricing_policy_version":"managed-cloud-presets-v1-2026-07-30","comparison":{"available":false},"quote_scope":"anonymous"};
+const ANONYMOUS_STATIC_ESTIMATE = {"profile":"static-site","verified":"2026-07-30","mode":"static","currency":"USD","monthly_max_usd":0,"free":true,"free_sites_included":3,"additional_site_monthly_usd":1,"active_static_sites":null,"billing_model":"free_static","billing_note":"Whether this site is free depends on your account. First 3 static sites are free, then $1/month per site. Sign in with your deploy key to price it for your account.","pricing_policy_version":"managed-cloud-presets-v1-2026-07-30","comparison":{"available":false},"quote_scope":"anonymous"};
 const ACCOUNT_THREE_SITES_ESTIMATE = {"profile":"static-site","verified":"2026-07-30","mode":"static","currency":"USD","monthly_max_usd":1,"free":false,"free_sites_included":3,"additional_site_monthly_usd":1,"active_static_sites":3,"billing_model":"static_additional_site_monthly","billing_note":"You have 3 active static sites; this one is $1/month. First 3 static sites are free, then $1/month per site.","pricing_policy_version":"managed-cloud-presets-v1-2026-07-30","comparison":{"available":false},"quote_scope":"account"};
 
 test("the cost calculator lists its profiles and estimates before sign-in", async () => {
@@ -437,7 +437,7 @@ test("FX-1: an anonymous static quote says the allowance depends on the account 
   delete process.env["VARITY_DEPLOY_KEY"];
   try {
     const { out } = await call({ "/api/pricing": [200, ANONYMOUS_STATIC_ESTIMATE] }, "varity_cost_calculator", { app_profile: "static-site" });
-    assert.equal(out.message, "static-site: no price stated. Whether this site is free depends on your account. First 3 static sites are free, then $1/month per site. Send your deploy key to price it for your account. Run varity_login, then ask again.");
+    assert.equal(out.message, "static-site: no price stated. Whether this site is free depends on your account. First 3 static sites are free, then $1/month per site. Sign in with your deploy key to price it for your account. Run varity_login, then ask again.");
     assert.equal("billing_model" in out.data, false, "free_static is the first-site assumption, not this caller's billing");
     assert.doesNotMatch(out.message, /\$0/);
     assert.equal("monthly_max_usd" in out.data, false);
