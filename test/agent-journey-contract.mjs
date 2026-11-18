@@ -418,8 +418,8 @@ const STATIC_ESTIMATE = {
 // omitted). The other two are the FX-1 gateway's anonymous and keyed answers
 // for an owner holding 3 active static sites.
 const LIVE_1_14_185_STATIC = {"profile":"static-site","verified":"2026-07-30","mode":"static","currency":"USD","monthly_max_usd":0,"free":true,"free_sites_included":3,"additional_site_monthly_usd":1,"active_static_sites":0,"billing_model":"free_static","billing_note":"First 3 static sites free, then $1/month per site","pricing_policy_version":"managed-cloud-presets-v1-2026-07-30","comparison":{"available":false}};
-const ANONYMOUS_STATIC_ESTIMATE = __ANON__;
-const ACCOUNT_THREE_SITES_ESTIMATE = __ACCT3__;
+const ANONYMOUS_STATIC_ESTIMATE = {"profile":"static-site","verified":"2026-07-30","mode":"static","currency":"USD","monthly_max_usd":0,"free":true,"free_sites_included":3,"additional_site_monthly_usd":1,"active_static_sites":null,"billing_model":"free_static","billing_note":"Whether this site is free depends on your account: the first 3 active static sites are free, then $1/month per site. Send your deploy key to price it for your account.","pricing_policy_version":"managed-cloud-presets-v1-2026-07-30","comparison":{"available":false},"quote_scope":"anonymous"};
+const ACCOUNT_THREE_SITES_ESTIMATE = {"profile":"static-site","verified":"2026-07-30","mode":"static","currency":"USD","monthly_max_usd":1,"free":false,"free_sites_included":3,"additional_site_monthly_usd":1,"active_static_sites":3,"billing_model":"static_additional_site_monthly","billing_note":"You have 3 active static sites; this one is $1/month. First 3 static sites are free, then $1/month per site.","pricing_policy_version":"managed-cloud-presets-v1-2026-07-30","comparison":{"available":false},"quote_scope":"account"};
 
 test("FX-1: a static quote the owner did not price for the account states no price (gateway 1.14.185, key sent)", async () => {
   const { out, calls } = await call({ "/api/pricing": [200, LIVE_1_14_185_STATIC] }, "varity_cost_calculator", { app_profile: "static-site" });
