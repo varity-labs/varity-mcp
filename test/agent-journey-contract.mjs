@@ -182,10 +182,11 @@ test("the cost calculator lists its profiles and estimates before sign-in", asyn
   delete process.env["VARITY_DEPLOY_KEY"];
   try {
     const { out, calls } = await call({
-      "/api/pricing": [200, { profile: "static-site", currency: "USD", monthly_max_usd: 0, billing_model: "free_static" }],
+      "/api/pricing": [200, ANONYMOUS_STATIC_ESTIMATE],
     }, "varity_cost_calculator", { app_profile: "static" });
     assert.equal(out.success, true);
-    assert.equal(out.data.monthly_max_usd, 0);
+    assert.equal(out.data.quote_scope, "anonymous");
+    assert.equal("monthly_max_usd" in out.data, false, "an anonymous static quote is not the caller's price");
     assert.equal(calls[0].url, "https://gw.test/api/pricing?profile=static");
     assert.equal(calls[0].init.headers.Authorization, undefined, "a pre-deploy estimate needs no key");
   } finally {
@@ -405,10 +406,62 @@ test("J-1: cost_calculator never offers a profile it refuses", async () => {
   assert.doesNotMatch(unknown.out.error.suggestion, /ai-agent-gpu/);
 });
 
+/** A static quote the owner priced for the caller's account (`quote_scope`). */
 const STATIC_ESTIMATE = {
   profile: "static-site", currency: "USD", monthly_max_usd: 0, billing_model: "free_static",
-  billing_note: "First 3 static sites free, then $1/month per site", mode: "static",
+  billing_note: "First 3 static sites free, then $1/month per site", mode: "static", quote_scope: "account",
 };
+
+// FX-1 (#1107): producer bodies captured byte-for-byte. LIVE_1_14_185 is
+// `GET https://api.varity.app/api/pricing?profile=static-site` at
+// 2026-11-18T20:54Z (gateway 1.14.185, which ignores the key; credit_policy
+// omitted). The other two are the FX-1 gateway's anonymous and keyed answers
+// for an owner holding 3 active static sites.
+const LIVE_1_14_185_STATIC = {"profile":"static-site","verified":"2026-07-30","mode":"static","currency":"USD","monthly_max_usd":0,"free":true,"free_sites_included":3,"additional_site_monthly_usd":1,"active_static_sites":0,"billing_model":"free_static","billing_note":"First 3 static sites free, then $1/month per site","pricing_policy_version":"managed-cloud-presets-v1-2026-07-30","comparison":{"available":false}};
+const ANONYMOUS_STATIC_ESTIMATE = __ANON__;
+const ACCOUNT_THREE_SITES_ESTIMATE = __ACCT3__;
+
+test("FX-1: a static quote the owner did not price for the account states no price (gateway 1.14.185, key sent)", async () => {
+  const { out, calls } = await call({ "/api/pricing": [200, LIVE_1_14_185_STATIC] }, "varity_cost_calculator", { app_profile: "static-site" });
+  assert.equal(calls[0].init.headers.Authorization, "Bearer api-key");
+  assert.equal(out.success, true);
+  assert.equal(out.message, "static-site: not priced for your account. First 3 static sites free, then $1/month per site. Traffic alone does not change an app's monthly price.");
+  assert.equal("monthly_max_usd" in out.data, false);
+  assert.equal(out.data.quote_scope, null);
+  assert.equal(out.data.free_sites_included, 3);
+  assert.equal(out.data.additional_site_monthly_usd, 1);
+});
+
+test("FX-1: an anonymous static quote says the allowance depends on the account and states no price", async () => {
+  const saved = process.env["VARITY_DEPLOY_KEY"];
+  delete process.env["VARITY_DEPLOY_KEY"];
+  try {
+    const { out } = await call({ "/api/pricing": [200, ANONYMOUS_STATIC_ESTIMATE] }, "varity_cost_calculator", { app_profile: "static-site" });
+    assert.equal(out.message, "static-site: not priced for your account. Whether this site is free depends on your account: the first 3 active static sites are free, then $1/month per site. Send your deploy key to price it for your account. Traffic alone does not change an app's monthly price.");
+    assert.doesNotMatch(out.message, /\$0/);
+    assert.equal("monthly_max_usd" in out.data, false);
+    assert.equal(out.data.quote_scope, "anonymous");
+  } finally {
+    process.env["VARITY_DEPLOY_KEY"] = saved;
+  }
+});
+
+test("FX-1: a static quote priced for the account states its price and the account's count", async () => {
+  const { out } = await call({ "/api/pricing": [200, ACCOUNT_THREE_SITES_ESTIMATE] }, "varity_cost_calculator", { app_profile: "static-site" });
+  assert.match(out.message, /^static-site: up to \$1\.00\/month \(monthly maximum, USD\)\. You have 3 active static sites; this one is \$1\/month\./);
+  assert.equal(out.data.monthly_max_usd, 1);
+  assert.equal(out.data.quote_scope, "account");
+  assert.equal(out.data.active_static_sites, 3);
+});
+
+test("FX-1: the tool description says the deploy key prices a static site for the account", async () => {
+  const client = await connect();
+  const { tools } = await client.listTools();
+  await client.close();
+  const cost = tools.find((tool) => tool.name === "varity_cost_calculator");
+  assert.doesNotMatch(cost.description, /no sign-in needed/);
+  assert.match(cost.description, /signed in, a static site is priced for your account/);
+});
 
 test("J-4: the estimate carries the configured deploy key so the owner can price the caller's real count", async () => {
   const { calls } = await call({ "/api/pricing": [200, STATIC_ESTIMATE] }, "varity_cost_calculator", { app_profile: "static-site" });

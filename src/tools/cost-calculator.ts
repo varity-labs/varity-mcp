@@ -11,9 +11,13 @@ import { monthlyMaximum, usd } from "../utils/money.js";
  * forwards estimate inputs or projects the billing fields returned for an
  * owner-scoped deployment; it owns no profile catalog or billing defaults.
  *
- * A pre-deploy estimate reads the public `GET /api/pricing?profile=` (no
- * auth), the same computation the portal deploy page renders; a live
- * deployment's projection reads its owner-scoped billing block. The tool
+ * A pre-deploy estimate reads the public `GET /api/pricing?profile=`, sending
+ * the deploy key when one is configured so the owner can price a static site
+ * for the caller's account; a live deployment's projection reads its
+ * owner-scoped billing block. A static estimate states a price only when the
+ * owner served `quote_scope: "account"`: an anonymous quote, or one from an
+ * owner that ignored the key, is the first-site assumption, not the caller's
+ * price (FX-1). The tool
  * reports the USD field the owner served under that field's own name and
  * never converts between units or invents a monthly projection. Money is USD
  * only.
@@ -66,7 +70,8 @@ export function registerCostCalculatorTool(server: McpServer): void {
         "Request a current deployment-price estimate from the Varity public pricing interface. " +
         "Use whenever a developer asks what a Varity deployment costs. " +
         "Pass `subdomain` for a live deployment's current billing projection (needs a deploy key), or " +
-        "`app_profile` for a pre-deploy estimate (no sign-in needed). " +
+        "`app_profile` for a pre-deploy estimate; when signed in, a static site is priced for your account " +
+        "(your first free static sites depend on how many you already run), otherwise no static price is stated. " +
         // Mirrors gateway PROFILE_PRICING keys for discoverability; the served
         // list in a `profile_unknown` refusal stays the authority.
         "Profiles: static-site (alias static), web-app, web-app-db, ai-agent-cpu; " +
@@ -156,9 +161,15 @@ export function registerCostCalculatorTool(server: McpServer): void {
       const estimateName = subdomain ?? data.profile ?? app_profile ?? "current default profile";
       const { unit, ...served } = projection;
       const amount = Object.values(served)[0] as number;
-      const price = "monthly_max_usd" in projection
-        ? monthlyMaximum(amount)
-        : `${usd(amount)}/${unit} (USD)`;
+      // FX-1: a new static site's price depends on the account's active static
+      // sites, so it is stated only when the owner priced it for this account.
+      const staticEstimate = !subdomain && data.mode === "static";
+      const accountPriced = !staticEstimate || data.quote_scope === "account";
+      const price = !accountPriced
+        ? "not priced for your account"
+        : "monthly_max_usd" in projection
+          ? monthlyMaximum(amount)
+          : `${usd(amount)}/${unit} (USD)`;
       // The served note's words, trimmed and closed as a sentence only when it
       // has no terminal punctuation (before any closing quote or bracket);
       // `data.billing_note` stays exactly as served. The prorated monthly
@@ -184,7 +195,15 @@ export function registerCostCalculatorTool(server: McpServer): void {
           // Never spread the raw response into the tool result.
           profile: data.profile,
           currency: data.currency,
-          ...served,
+          ...(accountPriced ? served : {}),
+          ...(staticEstimate
+            ? {
+                quote_scope: typeof data.quote_scope === "string" ? data.quote_scope : null,
+                free_sites_included: data.free_sites_included,
+                additional_site_monthly_usd: data.additional_site_monthly_usd,
+                ...(accountPriced ? { active_static_sites: data.active_static_sites } : {}),
+              }
+            : {}),
           billing_model: data.billing_model,
           billing_note: data.billing_note,
           mode: data.mode,
