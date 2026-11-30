@@ -65,13 +65,13 @@ test("J-14: a private repository is explained plainly and offers the no-GitHub p
   const suggestion = out.error.suggestion;
   const template = suggestion.indexOf("varity_list_templates");
   const image = suggestion.indexOf("image argument");
-  const publish = suggestion.indexOf("--visibility public");
+  const publish = suggestion.indexOf("public on GitHub");
   assert.ok(template >= 0 && image >= 0 && publish > template && publish > image, suggestion);
   assert.match(suggestion, /ask first/);
   // J-23/E3 (journey 2.3.29): no upload has worked in this process, so Chat and Build leads, never an upload promise.
-  const chat = suggestion.indexOf("Chat and Build");
-  assert.ok(chat >= 0 && chat < template, suggestion);
-  assert.doesNotMatch(suggestion, /your code stays private/);
+  const chat = out.error.message.indexOf("Chat and Build");
+  assert.ok(chat >= 0, out.error.message);
+  assert.doesNotMatch(`${out.error.message} ${suggestion}`, /your code stays private|gh repo edit|--visibility public/);
 });
 
 test("J-17: the live message states how long it took", async () => {

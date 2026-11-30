@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { successResponse, errorResponse } from "../utils/responses.js";
-import { getDeploymentLogs, VarityPublicApiError } from "../utils/public-api.js";
+import { getDeploymentLogs, VarityPublicApiError, type PublicLogLine } from "../utils/public-api.js";
 import { stripAnsi } from "../utils/ansi.js";
 
 export function registerDeployLogsTool(server: McpServer): void {
@@ -42,8 +42,9 @@ export function registerDeployLogsTool(server: McpServer): void {
       }
       try {
         const data = await getDeploymentLogs(deployment, limit ?? 100);
-        const logLines = (data.lines ?? []).map((line) => {
-          const text = typeof line.message === "string" ? line.message : JSON.stringify(line);
+        const logLines = (data.lines ?? []).map((line: PublicLogLine | string) => {
+          // A failed-build window serves bare strings; JSON.stringify would add a second pair of quotes.
+          const text = typeof line === "string" ? line : typeof line.message === "string" ? line.message : JSON.stringify(line);
           return stripAnsi(text);
         });
 

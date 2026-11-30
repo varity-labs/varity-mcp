@@ -312,9 +312,11 @@ test("a private or unreachable repo names the working remedies, not 'the supplie
   assert.doesNotMatch(out.error.message, /supplied token/);
   // J-23/E3 (journey 2.3.29): no upload promise before an upload worked; the no-GitHub path leads.
   assert.doesNotMatch(out.error.suggestion, /your code stays private/);
-  assert.match(out.error.suggestion, /Chat and Build/);
-  assert.match(out.error.suggestion, /gh repo edit acme\/secret-app --visibility public/);
+  assert.match(out.error.message, /Chat and Build/);
+  assert.match(out.error.suggestion, /public on GitHub/);
+  assert.match(out.error.suggestion, /ask first/);
   assert.match(out.error.suggestion, /container image/);
+  assert.doesNotMatch(`${out.error.message} ${out.error.suggestion}`, /gh repo edit|--visibility public/);
 });
 
 test("varity_create_repo still creates a private repository by default", async () => {

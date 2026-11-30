@@ -183,7 +183,7 @@ for (const [label, refusal] of [
       const { out, calls } = await callTool({ [SOURCES]: [refusal] }, { path: dir });
       assert.equal(out.success, false);
       assert.equal(out.error.code, "UPLOAD_UNAVAILABLE");
-      assert.match(out.error.message, /^Tell the user exactly this: "Varity can't take a folder from this computer yet\. Nothing was uploaded, deployed or charged\./);
+      assert.match(out.error.message, /^Varity can't take a folder from this computer yet\. Nothing was uploaded, deployed or charged\./);
       assert.match(out.error.suggestion, /varity_list_templates/);
       assert.match(out.error.suggestion, /ask first/);
       // R1 M3: the private-copy route is asked next (after the app lookup, PLAN-W2); off too (404 here), so nothing was created.
@@ -252,11 +252,11 @@ test("J-14: once an upload worked, an explicit private repo_url offers the folde
     cleanup();
   }
   assert.equal(out.error.code, "source_repository_unreadable");
-  assert.match(out.error.message, /private or does not exist\. Nothing was deployed and nothing was charged\./);
+  assert.match(out.error.message, /private or does not exist\. Nothing was deployed or charged\./);
   const suggestion = out.error.suggestion;
   const upload = suggestion.indexOf("I'll upload your project folder to Varity instead; nothing is published to GitHub.");
   const template = suggestion.indexOf("varity_list_templates");
-  const publish = suggestion.indexOf("--visibility public");
+  const publish = suggestion.indexOf("public on GitHub");
   assert.ok(upload >= 0 && upload < template && template < publish, suggestion);
   assert.match(suggestion, /source "upload"/);
 });
@@ -430,7 +430,7 @@ test("review: deploy-api's upload flag off at create time is explained plainly",
       [SOURCES]: [SLOT()], [PUT]: [SEALED], [CREATE]: [[404, { code: "uploads_unavailable", message: "x" }]],
     }, { path: dir });
     assert.equal(out.error.code, "UPLOAD_UNAVAILABLE");
-    assert.match(out.error.message, /^Tell the user exactly this: "Varity can't take a folder from this computer yet\. Nothing was deployed or charged\./);
+    assert.match(out.error.message, /^Varity can't take a folder from this computer yet\. Nothing was deployed or charged\./);
   } finally {
     cleanup();
   }

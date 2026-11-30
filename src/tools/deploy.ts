@@ -6,6 +6,7 @@ import {
   createUploadDeployment,
   createUploadSource,
   uploadSourceArchive,
+  getDeployment,
   VarityPublicApiError,
 } from "../utils/public-api.js";
 import { acceptanceSummary, checkStatusAction, lifecycleAcceptance, startUnconfirmed } from "../utils/lifecycle-acceptance.js";
@@ -87,32 +88,32 @@ interface UploadState {
  * local folder the upload leads only once this process has seen it work (U-6);
  * otherwise the no-GitHub path leads, then templates and images.
  */
-function unreadableRepository(repoUrl: string | undefined, canUpload: boolean, state: UploadState): [string, string] {
-  const slug = repoUrl?.match(/github\.com[/:]([^/]+\/[^/]+?)(?:\.git)?\/?$/)?.[1] ?? "<owner>/<repo>";
-  const publish =
-    `Only if the user decides to publish the code can the repository be made public (gh repo edit ${slug} --visibility public --accept-visibility-change-consequences); ask first.`;
-  if (canUpload && state.upload === "available") {
-    return [
-      "Varity could not read this repository: it is private or does not exist. Nothing was deployed and nothing was charged.",
+function unreadableRepository(canUpload: boolean, state: UploadState): [string, string] {
+  const message = sayExactly(
+    "Varity can't read this project's code on GitHub: it is private or does not exist. Nothing was deployed or charged."
+  );
+  const developerPaths =
+    "For developers, a ready-made Varity template (varity_list_templates) or a prebuilt container image (image argument) also works. " +
+    "If you choose to make the code public on GitHub, you can then deploy it from there; ask first.";
+  const cases: Record<"available" | "unknown" | "unavailable", [string, string]> = {
+    available: [
+      message,
       "Offer this first, in plain words: \"I'll upload your project folder to Varity instead; nothing is published to GitHub.\" " +
         "Then call varity_deploy again with path set to the project folder and source \"upload\" (no repo_url). " +
-        "Other paths without a public repository: a ready-made Varity template (varity_list_templates) or a prebuilt container image (image argument). " +
-        publish,
-    ];
-  }
-  const tryUpload =
-    canUpload && state.upload === "unknown"
-      ? "If the user wants their own folder online, you may try varity_deploy with path set to the project folder and source \"upload\", " +
-        "but do not promise it works: if it answers UPLOAD_UNAVAILABLE, Varity can't take a folder from this computer yet. "
-      : "";
-  return [
-    sayExactly("Varity can't read this project's code on GitHub: it is private or does not exist. Nothing was deployed or charged."),
-    `Explain this plainly${canUpload && state.upload === "unavailable" ? ` (${NO_FOLDER_YET})` : ""}. ${NO_GITHUB_PATH} ` +
-      tryUpload +
-      "For developers, paths that need no public repository: a ready-made Varity template (varity_list_templates) " +
-      "or a prebuilt container image (image argument). " +
-      publish,
-  ];
+        developerPaths,
+    ],
+    unknown: [
+      message,
+      "If the user wants their own folder online, you may try varity_deploy with path set to the project folder and source \"upload\", " +
+        "but do not promise it works: if it answers UPLOAD_UNAVAILABLE, Varity can't take a folder from this computer yet. " +
+        developerPaths,
+    ],
+    unavailable: [
+      message,
+      `Explain this plainly: ${NO_FOLDER_YET} ${NO_GITHUB_PATH} ${developerPaths}`,
+    ],
+  };
+  return cases[canUpload ? state.upload : "unavailable"];
 }
 
 /** The gateway route (U-5) or the deploy-api flag is off: nothing was uploaded. */
@@ -331,11 +332,19 @@ export function registerDeployTool(server: McpServer, localSource?: LocalSource)
             "Absolute container path to mount the persistent volume (e.g. '/data', '/home/node/.n8n'). " +
             "Requires volume_size."
           ),
+        confirm_replace: z
+          .boolean()
+          .optional()
+          .describe(
+            "Set to true only after the user agrees to replace the app that already uses this app_name: " +
+            "deploying to a live app name starts a new run on it and may temporarily hold additional balance until billing settles. " +
+            "Without it, a deploy to a live app name returns confirmation_required and sends nothing."
+          ),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     },
-    async ({ path, source, repo_url, app_name, image, port, volume_size, volume_path }: {
-      path?: string; source?: "upload"; repo_url?: string; app_name?: string; image?: string; port?: number; volume_size?: number; volume_path?: string;
+    async ({ path, source, repo_url, app_name, image, port, volume_size, volume_path, confirm_replace }: {
+      path?: string; source?: "upload"; repo_url?: string; app_name?: string; image?: string; port?: number; volume_size?: number; volume_path?: string; confirm_replace?: boolean;
     }) => {
       const startedAt = Date.now();
       if ([repo_url, image, source].filter(Boolean).length > 1) {
@@ -377,6 +386,37 @@ export function registerDeployTool(server: McpServer, localSource?: LocalSource)
       }
       Object.assign(request, volume);
 
+      // mcp#111: a live app name is replaced, not duplicated. Ask before starting
+      // a new run; a read failure refuses rather than deploying blind.
+      const appName = request.app_name as string;
+      try {
+        const existing = await getDeployment(appName);
+        const live = !existing.deleted_at && existing.status !== "deleting" && existing.status !== "deleted";
+        if (live && confirm_replace !== true) {
+          return successResponse(
+            { confirmation_required: true, app_name: appName, live: true, sent: false },
+            `An app named ${appName} is already live at ${existing.public_url ?? existing.url ?? "its current address"}. ` +
+              "Deploying replaces its current code and starts a new run; it may temporarily hold additional balance until billing settles. " +
+              "Nothing has been sent yet. Call varity_deploy again with confirm_replace: true to update it, or pass a different app_name."
+          );
+        }
+      } catch (err) {
+        if (err instanceof VarityPublicApiError && err.status === 404) {
+          // No app under this name yet: fall through and create it.
+        } else if (err instanceof VarityPublicApiError) {
+          // The lookup was itself refused (billing, auth, outage). Surface that
+          // refusal unchanged and send nothing, rather than deploying blind or
+          // hiding the reason behind a generic lookup error.
+          return errorResponse(err.code, err.message, err.action ?? "Retry the deploy.");
+        } else {
+          return errorResponse(
+            "DEPLOY_LOOKUP_FAILED",
+            "Varity could not check whether an app with this name is already live, so nothing was deployed or charged.",
+            "Retry the deploy. If it keeps failing, check varity_deploy_status or try again shortly."
+          );
+        }
+      }
+
       try {
         return await deployAccepted(await createDeployment(request));
       } catch (err) {
@@ -395,7 +435,7 @@ export function registerDeployTool(server: McpServer, localSource?: LocalSource)
               uploadState
             );
           }
-          return errorResponse(err.code, ...unreadableRepository(repoUrl, Boolean(localSource), uploadState));
+          return errorResponse(err.code, ...unreadableRepository(Boolean(localSource), uploadState));
         }
         if (err instanceof VarityPublicApiError) {
           return errorResponse(err.code, err.message, err.action ?? "Check the request and retry.");

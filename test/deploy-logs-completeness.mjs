@@ -69,6 +69,21 @@ test("older gateway omitting the fields yields undefined, not a throw", async ()
   }
 });
 
+test("G3: a bare-string log line is emitted as the string, not double-JSON-quoted", async () => {
+  // The failed-build path serves `lines` as bare strings, not {message} objects.
+  // JSON.stringify("Error: …") would add a second pair of quotes around it.
+  const { registerDeployLogsTool } = await import("../dist/tools/deploy-logs.js");
+  let handler;
+  registerDeployLogsTool({ registerTool: (_name, _config, fn) => { handler = fn; } });
+  const restore = mockFetch({ lines: ["Error: cannot find module express"], count: 1, complete: true });
+  try {
+    const result = JSON.parse((await handler({ deployment: "my-app", limit: 10 })).content[0].text);
+    assert.deepEqual(result.data.log_lines, ["Error: cannot find module express"]);
+  } finally {
+    restore();
+  }
+});
+
 test("varity_deploy_logs never turns an unreported window into complete (D8)", async () => {
   const { registerDeployLogsTool } = await import("../dist/tools/deploy-logs.js");
   let handler;

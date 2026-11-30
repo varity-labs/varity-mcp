@@ -108,6 +108,14 @@ export function registerMigrateTool(server: McpServer): void {
           { timeout: 120_000 }
         );
         if (previewResult.exitCode !== 0) {
+          const output = `${previewResult.stderr}\n${previewResult.stdout}`;
+          if (/No module named '?varitykit'?|ModuleNotFoundError/i.test(output)) {
+            return errorResponse(
+              "VARITYKIT_UNAVAILABLE",
+              "varity_migrate needs the varitykit tool, and the copy on this computer cannot start. Nothing was cloned, changed or deployed.",
+              "Install it with pipx: pipx install --force varitykit (only varity_migrate needs it). Then retry."
+            );
+          }
           return errorResponse(
             "MIGRATION_PREVIEW_FAILED",
             `varitykit could not preview the migration: ${(previewResult.stderr || previewResult.stdout).slice(-1000)}`,
