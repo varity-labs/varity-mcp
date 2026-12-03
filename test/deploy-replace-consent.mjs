@@ -62,6 +62,27 @@ test("#111: deploying to a live app name returns confirmation_required and sends
   assert.match(out.message, /confirm_replace: true/);
 });
 
+test("#111: a 404 that is not deployment_not_found is an unread answer and sends no POST", async () => {
+  const { out, calls } = await run({ repo_url: "https://github.com/acme/app", app_name: "acme-app" }, {
+    "GET /api/deployments/acme-app": [404, { code: "not_found", message: "No such route." }],
+    "POST /api/deployments": ACCEPTED,
+  });
+  assert.equal(out.success, false, JSON.stringify(out));
+  assert.equal(out.error.code, "not_found");
+  assert.equal(calls.filter((call) => call === "POST /api/deployments").length, 0, calls.join(", "));
+});
+
+for (const status of [500, 503]) {
+  test(`#111: a ${status} lookup is an unread answer and sends no POST`, async () => {
+    const { out, calls } = await run({ repo_url: "https://github.com/acme/app", app_name: "acme-app" }, {
+      "GET /api/deployments/acme-app": [status, { code: status === 503 ? "service_unavailable" : "internal_error", message: "Try later." }],
+      "POST /api/deployments": ACCEPTED,
+    });
+    assert.equal(out.success, false, JSON.stringify(out));
+    assert.equal(calls.filter((call) => call === "POST /api/deployments").length, 0, calls.join(", "));
+  });
+}
+
 test("#111: the confirmed call replaces the live app and sends the POST", async () => {
   const { out, calls } = await run(
     { repo_url: "https://github.com/acme/app", app_name: "acme-app", confirm_replace: true },

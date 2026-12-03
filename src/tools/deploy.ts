@@ -11,7 +11,7 @@ import {
 } from "../utils/public-api.js";
 import { acceptanceSummary, checkStatusAction, lifecycleAcceptance, startUnconfirmed } from "../utils/lifecycle-acceptance.js";
 import type { CollectedFolder, PackedFolder } from "./pack.js";
-import { deployPrivateCopy, type FolderDeploy } from "./deploy-private-copy.js";
+import { appLookupRefusal, deployPrivateCopy, type FolderDeploy } from "./deploy-private-copy.js";
 import {
   ARCHIVE_REFUSALS,
   deployDescription,
@@ -95,7 +95,7 @@ function unreadableRepository(canUpload: boolean, state: UploadState): [string, 
   const developerPaths =
     "For developers, a ready-made Varity template (varity_list_templates) or a prebuilt container image (image argument) also works. " +
     "If you choose to make the code public on GitHub, you can then deploy it from there; ask first.";
-  const cases: Record<"available" | "unknown" | "unavailable", [string, string]> = {
+  const cases: Record<"available" | "unknown" | "unavailable" | "hosted", [string, string]> = {
     available: [
       message,
       "Offer this first, in plain words: \"I'll upload your project folder to Varity instead; nothing is published to GitHub.\" " +
@@ -112,8 +112,11 @@ function unreadableRepository(canUpload: boolean, state: UploadState): [string, 
       message,
       `Explain this plainly: ${NO_FOLDER_YET} ${NO_GITHUB_PATH} ${developerPaths}`,
     ],
+    // The hosted surface has no local folder: its copy names only the paths it
+    // can take (public repo, template, image), never a folder upload.
+    hosted: [message, `Explain this plainly. ${NO_GITHUB_PATH} ${developerPaths}`],
   };
-  return cases[canUpload ? state.upload : "unavailable"];
+  return cases[canUpload ? state.upload : "hosted"];
 }
 
 /** The gateway route (U-5) or the deploy-api flag is off: nothing was uploaded. */
@@ -197,18 +200,27 @@ async function deployFolder(local: LocalSource, folder: string, deploy: FolderDe
     return packRefusal(err, folder);
   }
   let offAnswer: ReturnType<typeof errorResponse> | undefined;
+  let packed: PackedFolder | undefined;
   if (state.upload !== "unavailable") {
-    let packed: PackedFolder;
     try {
       packed = await local.pack(collected);
     } catch (err) {
       return packRefusal(err, folder);
     }
+  }
+  let consentChecked = false;
+  if (packed) {
+    // The folder is readable and packable: ask before the first upload request.
+    // If the route is off, the private copy asks its own gate after its caps.
+    const consent = deploy.consent ? await deploy.consent() : null;
+    if (consent) return consent;
+    consentChecked = Boolean(deploy.consent);
     const upload = await uploadFolder(packed, deploy, state);
     if (upload.kind === "done") return upload.result;
     offAnswer = upload.answer;
   }
-  return (await deployPrivateCopy(collected, deploy)) ?? offAnswer ?? folderUnavailable("upload");
+  const privateDeploy = consentChecked ? { ...deploy, consent: undefined } : deploy;
+  return (await deployPrivateCopy(collected, privateDeploy)) ?? offAnswer ?? folderUnavailable("upload");
 }
 
 async function uploadFolder(packed: PackedFolder, deploy: FolderDeploy, state: UploadState): Promise<UploadOutcome> {
@@ -272,6 +284,40 @@ async function uploadFolder(packed: PackedFolder, deploy: FolderDeploy, state: U
 /** The last segment of a local folder path, on any platform. */
 function folderName(folder: string): string {
   return folder.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "app";
+}
+
+/**
+ * mcp#111: a deploy to an already-live app name replaces that app, so ask
+ * before any create or upload. Only a served `deployment_not_found` proves no
+ * app exists; every other read failure is an unread answer and sends nothing.
+ */
+async function replaceConsent(appName: string, confirmReplace: boolean | undefined, folder = false) {
+  try {
+    const existing = await getDeployment(appName);
+    const live = !existing.deleted_at && existing.status !== "deleting" && existing.status !== "deleted";
+    if (!live || confirmReplace === true) return null;
+    return successResponse(
+      { confirmation_required: true, app_name: appName, live: true, sent: false },
+      `An app named ${appName} is already live at ${existing.public_url ?? existing.url ?? "its current address"}. ` +
+        "Deploying replaces its current code and starts a new run; it may temporarily hold additional balance until billing settles. " +
+        "Nothing has been sent yet. Call varity_deploy again with confirm_replace: true to update it, or pass a different app_name."
+    );
+  } catch (err) {
+    if (err instanceof VarityPublicApiError && err.status === 404 && err.code === "deployment_not_found") return null;
+    // A folder lookup shares the private-copy locator's R8 copy; repo/image keep the served refusal.
+    if (folder) return appLookupRefusal(err, appName);
+    if (err instanceof VarityPublicApiError) {
+      // The lookup was itself refused (billing, auth, outage). Surface that
+      // refusal unchanged and send nothing, rather than deploying blind or
+      // hiding the reason behind a generic lookup error.
+      return errorResponse(err.code, err.message, err.action ?? "Retry the deploy.");
+    }
+    return errorResponse(
+      "DEPLOY_LOOKUP_FAILED",
+      "Varity could not check whether an app with this name is already live, so nothing was deployed or charged.",
+      "Retry the deploy. If it keeps failing, check varity_deploy_status or try again shortly."
+    );
+  }
 }
 
 export function registerDeployTool(server: McpServer, localSource?: LocalSource): void {
@@ -366,10 +412,21 @@ export function registerDeployTool(server: McpServer, localSource?: LocalSource)
         const local = await localSource.resolve(path);
         if (!("folder" in local)) return local;
         folder = local;
-        const upload = (why: string) =>
-          local.explicit
-            ? deployFolder(localSource, local.folder, { appName: app_name || defaultAppName(folderName(local.folder)), volume, why, startedAt }, uploadState)
-            : Promise.resolve(errorResponse("PROJECT_PATH_REQUIRED", `${why ? `${why} to upload it I need` : "Uploading needs"} the folder's exact location.`, NEEDS_PATH));
+        const upload = (why: string) => {
+          if (!local.explicit) {
+            return Promise.resolve(errorResponse("PROJECT_PATH_REQUIRED", `${why ? `${why} to upload it I need` : "Uploading needs"} the folder's exact location.`, NEEDS_PATH));
+          }
+          const appName = app_name || defaultAppName(folderName(local.folder));
+          // mcp#111: a folder deploy can replace a live app too. The gate runs
+          // inside deployFolder once the folder is read, before any request.
+          return deployFolder(localSource, local.folder, {
+            appName,
+            volume,
+            why,
+            startedAt,
+            consent: () => replaceConsent(appName, confirm_replace, true),
+          }, uploadState);
+        };
         if (source === "upload") return upload("");
         if (!local.repoUrl) return upload("This project has no GitHub repository, so");
         repoUrl = local.repoUrl;
@@ -386,36 +443,10 @@ export function registerDeployTool(server: McpServer, localSource?: LocalSource)
       }
       Object.assign(request, volume);
 
-      // mcp#111: a live app name is replaced, not duplicated. Ask before starting
-      // a new run; a read failure refuses rather than deploying blind.
+      // mcp#111: a live app name is replaced, not duplicated.
       const appName = request.app_name as string;
-      try {
-        const existing = await getDeployment(appName);
-        const live = !existing.deleted_at && existing.status !== "deleting" && existing.status !== "deleted";
-        if (live && confirm_replace !== true) {
-          return successResponse(
-            { confirmation_required: true, app_name: appName, live: true, sent: false },
-            `An app named ${appName} is already live at ${existing.public_url ?? existing.url ?? "its current address"}. ` +
-              "Deploying replaces its current code and starts a new run; it may temporarily hold additional balance until billing settles. " +
-              "Nothing has been sent yet. Call varity_deploy again with confirm_replace: true to update it, or pass a different app_name."
-          );
-        }
-      } catch (err) {
-        if (err instanceof VarityPublicApiError && err.status === 404) {
-          // No app under this name yet: fall through and create it.
-        } else if (err instanceof VarityPublicApiError) {
-          // The lookup was itself refused (billing, auth, outage). Surface that
-          // refusal unchanged and send nothing, rather than deploying blind or
-          // hiding the reason behind a generic lookup error.
-          return errorResponse(err.code, err.message, err.action ?? "Retry the deploy.");
-        } else {
-          return errorResponse(
-            "DEPLOY_LOOKUP_FAILED",
-            "Varity could not check whether an app with this name is already live, so nothing was deployed or charged.",
-            "Retry the deploy. If it keeps failing, check varity_deploy_status or try again shortly."
-          );
-        }
-      }
+      const gate = await replaceConsent(appName, confirm_replace);
+      if (gate) return gate;
 
       try {
         return await deployAccepted(await createDeployment(request));
@@ -423,14 +454,16 @@ export function registerDeployTool(server: McpServer, localSource?: LocalSource)
         if (err instanceof VarityPublicApiError && err.code === "source_repository_unreadable") {
           // The repo came from this folder's origin: deploy the folder itself, privately.
           if (localSource && folder?.explicit) {
+            const fallbackName = app_name || defaultAppName(repoUrl!);
             return deployFolder(
               localSource,
               folder.folder,
               {
-                appName: app_name || defaultAppName(repoUrl!),
+                appName: fallbackName,
                 volume,
                 why: "Varity cannot read this project's GitHub repository (it is private), so",
                 startedAt,
+                consent: () => replaceConsent(fallbackName, confirm_replace, true),
               },
               uploadState
             );
