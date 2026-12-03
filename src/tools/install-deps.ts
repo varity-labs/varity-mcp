@@ -202,7 +202,17 @@ export function registerInstallDepsTool(server: McpServer): void {
         // A zero-dependency install exits 0 without creating node_modules, so varity_build
         // and varity_dev_server would refuse with MISSING_NODE_MODULES/MISSING_DEPS.
         // An empty node_modules is the correct state for a project with no declared deps.
-        await mkdir(nodeModulesPath, { recursive: true }).catch(() => {});
+        try {
+          await mkdir(nodeModulesPath, { recursive: true });
+        } catch (err) {
+          // npm exited 0 but the directory varity_build needs is still absent.
+          // Reporting success here would only resurface as MISSING_NODE_MODULES.
+          return errorResponse(
+            "MISSING_NODE_MODULES",
+            `npm install reported success but node_modules could not be created: ${err instanceof Error ? err.message : String(err)}`,
+            "Check that the project directory is writable, then call varity_install_deps again."
+          );
+        }
 
         // Create .gitignore if it doesn't exist, prevents node_modules from being committed
         try {
