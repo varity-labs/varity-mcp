@@ -300,6 +300,7 @@ test("redeploy restarts the last release; deploying again with the same app_name
 test("a private or unreachable repo names the working remedies, not 'the supplied token'", async () => {
   // Live 422 from the gateway; the local MCP supplies no git token (E1 journey 1).
   const { out } = await call({
+    "/api/deployments/secret-app": [404, { code: "deployment_not_found", message: "Deployment not found." }],
     "/api/deployments": [422, {
       code: "source_repository_unreadable",
       message: "The repository could not be read. Check that it exists and that the supplied token grants access to it.",
@@ -519,6 +520,7 @@ test("J-6: deploy_template states the deployment id exactly as varity_deploy doe
     [`/api/deployments/runs/${run}`]: [200, { public_status: "deploying" }],
   }, "varity_deploy_template", { template: "uptime-kuma", name: "j2326-kuma" });
   const deploy = await call({
+    "/api/deployments/j2326-kuma": [404, { code: "deployment_not_found", message: "Deployment not found." }],
     "/api/deployments": [202, { id, app_name: "j2326-kuma", run_id: run }],
     [`/api/deployments/runs/${run}`]: [200, { public_status: "deploying" }],
   }, "varity_deploy", { image: "ghcr.io/you/app:latest", app_name: "j2326-kuma" });

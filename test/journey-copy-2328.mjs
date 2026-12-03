@@ -57,6 +57,7 @@ test("J-13: deleting and deleted never say 'URL not assigned yet'", async () => 
 
 test("J-14: a private repository is explained plainly and offers the no-GitHub path, then private paths, before 'make it public'", async () => {
   const out = await call("varity_deploy", { repo_url: "https://github.com/acme/secret-app" }, {
+    "/api/deployments/secret-app": [404, { code: "deployment_not_found", message: "Deployment not found." }],
     "/api/deployments": [422, { code: "source_repository_unreadable", message: "supplied token cannot read" }],
   });
   assert.equal(out.error.code, "source_repository_unreadable");
