@@ -71,7 +71,7 @@ function read(relativePath) {
   return fs.readFileSync(absolutePath, "utf8");
 }
 
-const claude = read("CLAUDE.md");
+const agents = read("AGENTS.md");
 const architecture = read("ARCHITECTURE.md");
 const template = read(".github/PULL_REQUEST_TEMPLATE.md");
 
@@ -88,14 +88,14 @@ for (const heading of [
   }
 }
 
-if (!claude.includes("[ARCHITECTURE.md](ARCHITECTURE.md)")) {
-  fail("CLAUDE.md must link to ARCHITECTURE.md");
+if (!agents.includes("[ARCHITECTURE.md](ARCHITECTURE.md)")) {
+  fail("AGENTS.md must link to ARCHITECTURE.md");
 }
 if (!template.includes("Architecture impact:")) {
   fail("pull request template must include the architecture-impact declaration");
 }
 
-for (const relativePath of ["CLAUDE.md", "ARCHITECTURE.md"]) {
+for (const relativePath of ["AGENTS.md", "ARCHITECTURE.md"]) {
   const content = read(relativePath);
   const linkPattern = /\[[^\]]+\]\(([^)]+)\)/g;
   for (const match of content.matchAll(linkPattern)) {

@@ -2,7 +2,7 @@
 // prepublish-guard.cjs — fail `npm publish` if forbidden content reached dist/.
 //
 // WHY: @varity-labs/mcp is a THIN deploy wrapper. Old full-stack-platform vocab
-// and comparative positioning must NEVER ship in a published version (CLAUDE.md
+// and comparative positioning must NEVER ship in a published version (AGENTS.md
 // + POSITIONING.md). This is the hard gate behind the "no old content" rule —
 // run from prepublishOnly so a stray phrase blocks the release instead of
 // reaching users. Greps the BUILT dist/ (what actually ships), not src/.
