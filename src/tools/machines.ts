@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { usd } from "../utils/money.js";
 import { successResponse, errorResponse } from "../utils/responses.js";
 import {
   createMachine,
@@ -39,6 +40,20 @@ const profileCatalogPath = (gpu?: boolean) =>
   `/api/deployment-profiles?workload=${gpu ? "gpu" : "cpu"}&execution_class=${executionClass(gpu)}`;
 const PRIVATE_KEY_MARKER = /PRIVATE KEY|BEGIN OPENSSH|BEGIN RSA|BEGIN EC/i;
 const DELETE_POLL_INTERVAL_MS = 10_000;
+/** A list of every machine ever made outgrew what an assistant can read (VM-LIST: 306 machines, 615 KB). */
+const MACHINES_LIST_DEFAULT = 20;
+const MACHINES_LIST_MAX = 100;
+const billingStateOf = (machine: Record<string, unknown>) =>
+  (machine.billing as { state?: unknown } | null | undefined)?.state;
+/** One short line per machine: name, id, billing state and, when served, the SSH command (R2-1). */
+function machineLine(machine: Record<string, unknown>): string {
+  const access = machine.access as { host?: unknown; port?: unknown; username?: unknown } | null | undefined;
+  const ssh =
+    access && typeof access.host === "string" && typeof access.username === "string" && typeof access.port === "number"
+      ? `, ssh ${access.username}@${access.host} -p ${access.port}`
+      : "";
+  return `${String(machine.name ?? "unnamed")} (${String(machine.machine_id ?? "unknown id")}): billing ${String(billingStateOf(machine) ?? "unobserved")}${ssh}`;
+}
 
 function apiError(err: unknown, fallbackCode: string, fallbackMessage: string) {
   if (err instanceof VarityPublicApiError) {
@@ -86,7 +101,9 @@ export async function quoteAndCreateMachine(input: MachineCreateInput) {
       ...accepted,
       quote: { hourly_usd: quote.hourly_usd, authorization_usd: quote.authorization_usd, valid_until: quote.valid_until },
     },
-    `Machine create accepted (id ${String(accepted.machine_id)}). Only the holder of the private key for the ` +
+    `Machine create accepted (id ${String(accepted.machine_id)})` +
+      (typeof quote.hourly_usd === "number" ? ` at ${usd(quote.hourly_usd)}/hour (USD)` : "") +
+      `. Only the holder of the private key for the ` +
       "supplied public key can log in. It bills hourly until deleted with varity_machines_delete."
   );
 }
@@ -138,28 +155,51 @@ export function registerMachinesTools(server: McpServer): void {
   server.registerTool(
     "varity_machines_list",
     {
-      annotations: { readOnlyHint: true },
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
       title: "List Machines",
       description:
         "List the developer's Varity CPU and GPU virtual machines with their state, SSH access and billing. " +
         "Set include_profiles to also get the machine profiles and OS images (profile_id, os_image) " +
         "that varity_machines_create accepts: CPU profiles by default, GPU VM profiles (with GPU model, " +
-        "VRAM, hourly price and default_os_image) when gpu is true.",
+        "VRAM, hourly price and default_os_image) when gpu is true. " +
+        "By default only machines still running or billing are listed; set include_stopped to list machines " +
+        "whose billing has stopped too, at most limit of them.",
       inputSchema: {
         include_profiles: z.boolean().optional().describe("Also return the machine profile catalog."),
         gpu: z.boolean().optional().describe("With include_profiles, return GPU VM profiles instead of CPU ones."),
+        include_stopped: z.boolean().optional().describe("Also list machines whose billing has stopped (deleted machines)."),
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(MACHINES_LIST_MAX)
+          .optional()
+          .describe(`Most machines to list (default ${MACHINES_LIST_DEFAULT}, up to ${MACHINES_LIST_MAX}).`),
       },
     },
-    async ({ include_profiles, gpu }) => {
+    async ({ include_profiles, gpu, include_stopped, limit }) => {
       try {
         const machines = await listMachines();
         const profiles = include_profiles
           ? await publicApiGet<Record<string, unknown>>(profileCatalogPath(gpu))
           : undefined;
+        const all = machines.machines;
+        const wanted = include_stopped ? all : all.filter((m) => billingStateOf(m) !== "stopped");
+        const listed = wanted.slice(0, limit ?? MACHINES_LIST_DEFAULT);
+        const notListed = all.length - listed.length;
+        const partial = machines.inventory_status === "partial" ? " Inventory partial; some machines could not be read." : "";
+        const summary = include_stopped
+          ? `${listed.length} of ${all.length} machine(s) listed.` +
+            (notListed > 0 ? ` ${notListed} more are not listed; raise limit (up to ${MACHINES_LIST_MAX}) to see more.` : "")
+          : `${listed.length} machine(s) running or billing.` +
+            (wanted.length > listed.length ? ` ${wanted.length - listed.length} more running or billing are not listed; raise limit to see them.` : "") +
+            (all.length > wanted.length ? ` ${all.length - wanted.length} more with billing stopped are not listed; set include_stopped to list them.` : "");
+        const shared = { ...machines, total_count: all.length, not_listed_count: notListed, ...(profiles ? { profiles } : {}) };
+        // F4: the text carries one short line per machine; full records go in structured data only.
         return successResponse(
-          { ...machines, ...(profiles ? { profiles } : {}) },
-          `${machines.machines.length} machine(s)` +
-            (machines.inventory_status === "partial" ? " (inventory partial; some machines could not be read)." : ".")
+          { ...shared, machines: listed.map(machineLine) },
+          summary + partial,
+          { ...shared, machines: listed }
         );
       } catch (err) {
         return apiError(err, "MACHINES_LIST_FAILED", "Could not list machines.");
@@ -171,6 +211,7 @@ export function registerMachinesTools(server: McpServer): void {
     "varity_machines_create",
     {
       title: "Create a Machine",
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
       description:
         "Create a Varity CPU or GPU virtual machine the developer can SSH into. Requires the developer's own SSH PUBLIC key " +
         "(e.g. the contents of ~/.ssh/id_ed25519.pub); never pass a private key. Get profile_id and os_image from " +
@@ -213,7 +254,7 @@ export function registerMachinesTools(server: McpServer): void {
   server.registerTool(
     "varity_machines_delete",
     {
-      annotations: { destructiveHint: true },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
       title: "Delete a Machine and Stop Its Billing",
       description:
         "Delete a Varity CPU or GPU virtual machine by id and wait (up to 10 minutes) until its billing reads stopped.",

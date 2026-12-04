@@ -2,7 +2,7 @@ import { z } from "zod";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { successResponse, errorResponse } from "../utils/responses.js";
 import { getDeploymentLogs, VarityPublicApiError } from "../utils/public-api.js";
-import { stripAnsi } from "../utils/cli-bridge.js";
+import { stripAnsi } from "../utils/ansi.js";
 
 export function registerDeployLogsTool(server: McpServer): void {
   server.registerTool(
@@ -12,23 +12,34 @@ export function registerDeployLogsTool(server: McpServer): void {
       description:
         "Get recent runtime logs for a deployment from the Varity public API. " +
         "Use this when a developer asks for logs from a live app. " +
-        "For local build errors before deployment, use varity_build.",
+        "If a deploy failed while building, call varity_deploy_status with the deployment: it returns the build error lines.",
       inputSchema: {
         deployment: z
           .string()
           .regex(/^[a-zA-Z0-9_-]+$/, "Invalid deployment id or app name")
+          .optional()
           .describe("The deployment id or app name to get logs for"),
+        deployment_id: z
+          .string()
+          .regex(/^[a-zA-Z0-9_-]+$/, "Invalid deployment id or app name")
+          .optional()
+          .describe("Same as deployment (the name varity_deploy_status uses); pass either one."),
         limit: z
           .coerce.number()
           .optional()
           .default(100)
           .describe("Maximum number of log lines to return (default: 100)"),
       },
-      annotations: {
-        readOnlyHint: true,
-      },
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     },
-    async ({ deployment, limit }) => {
+    async ({ deployment: name, deployment_id, limit }) => {
+      if (name && deployment_id && name !== deployment_id) {
+        return errorResponse("DEPLOYMENT_CONFLICT", "deployment and deployment_id name different apps.", "Pass one of them.");
+      }
+      const deployment = name ?? deployment_id;
+      if (!deployment) {
+        return errorResponse("DEPLOYMENT_REQUIRED", "Name the app to read logs for.", "Pass deployment (the id or app name).");
+      }
       try {
         const data = await getDeploymentLogs(deployment, limit ?? 100);
         const logLines = (data.lines ?? []).map((line) => {
@@ -59,6 +70,13 @@ export function registerDeployLogsTool(server: McpServer): void {
           summary
         );
       } catch (err) {
+        // A static site has no runtime, so no runtime logs: a normal answer, not an error.
+        if (err instanceof VarityPublicApiError && err.code === "runtime_not_started" && /^This is a static site\b/.test(err.message)) {
+          return successResponse(
+            { deployment, log_lines: [], total_lines: 0, complete: true, static_site: true },
+            `${deployment} is a static site: it is served as files and has no server, so it has no runtime logs. That is normal.`
+          );
+        }
         if (err instanceof VarityPublicApiError) {
           return errorResponse(
             err.code,

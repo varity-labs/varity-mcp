@@ -1,24 +1,51 @@
 import { z } from "zod";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { successResponse, errorResponse } from "../utils/responses.js";
-import { execVaritykit, isOutdatedVaritykit, lifecycleTracking, VARITYKIT_UPGRADE_HINT } from "../utils/cli-bridge.js";
-import { lifecycleAcceptance } from "../utils/lifecycle-acceptance.js";
+import {
+  deployTemplate as postTemplateDeploy,
+  getTemplate,
+  listTemplates as getTemplates,
+  VarityPublicApiError,
+  type PublicRunAcceptance,
+} from "../utils/public-api.js";
+import { acceptanceSummary, lifecycleAcceptance } from "../utils/lifecycle-acceptance.js";
+import { monthlyMaximum } from "../utils/money.js";
+import { withoutValues } from "../utils/redact.js";
+import type { ProjectEnvReader } from "./env-file.js";
 
-/** The installed varitykit predates the `app templates` command. */
-class VaritykitOutdatedError extends Error {}
+/** Where a template's required settings come from: the project's `.env` (stdio only). */
+export interface TemplateEnvSource {
+  read: ProjectEnvReader;
+  path?: string;
+  envFile?: string;
+  confirm?: boolean;
+}
 
-function catalogError(error: unknown) {
-  if (error instanceof VaritykitOutdatedError) {
-    return errorResponse(
-      "VARITYKIT_OUTDATED",
-      "The installed varitykit CLI is too old to read the template catalog (it has no `app templates` command).",
-      VARITYKIT_UPGRADE_HINT
-    );
+/**
+ * Template tools are a thin projection of the gateway-owned catalog through
+ * the one public-API client: `GET /api/templates`, `GET /api/templates/:id`
+ * and `POST /api/templates/:id/deploy` (no CLI subprocess).
+ */
+
+function catalogError(error: unknown, id?: string) {
+  if (id !== undefined && error instanceof VarityPublicApiError && error.code === "template_not_found") {
+    return templateNotFound(id);
+  }
+  if (error instanceof VarityPublicApiError) {
+    return errorResponse(error.code, `Could not load Varity templates: ${error.message}`, error.action ?? "Run varity_doctor, then retry.");
   }
   return errorResponse(
     "TEMPLATE_CATALOG_UNAVAILABLE",
-    `Could not load Varity templates: ${error instanceof Error ? error.message : "unknown error"}`,
-    "Run varity_login or set VARITY_DEPLOY_KEY, then retry."
+    "Could not load Varity templates.",
+    "Run varity_doctor, then retry."
+  );
+}
+
+function templateNotFound(id: string) {
+  return errorResponse(
+    "TEMPLATE_NOT_FOUND",
+    `Unknown or uncertified template "${id}".`,
+    `Run varity_list_templates to see certified template IDs.`
   );
 }
 
@@ -31,48 +58,40 @@ export interface TemplateMeta {
   language?: string;
   tags?: string[];
   requiredEnv?: string[];
+  required_env?: string[];
   private?: boolean;
   pricing?: { monthlyUsd?: number | null };
   hardware?: { cpu?: number; memory_gb?: number; ephemeral_gb?: number };
+  /** The template's persistent volume, billed with it. */
+  volume?: { sizeGb?: number; path?: string } | null;
   resources?: Array<{ kind?: string; engine?: string; label?: string }>;
   certification?: { state?: string; reason?: string };
 }
 
-export async function templateDeployAccepted(template: TemplateMeta, name: string | undefined, stdout: string) {
-  const acceptance = await lifecycleAcceptance({ run_id: lifecycleTracking(stdout).runId ?? undefined });
+/** The served catalog carries both `requiredEnv` and `required_env`. */
+function requiredEnvOf(template: TemplateMeta): string[] {
+  return template.requiredEnv ?? template.required_env ?? [];
+}
+
+export async function templateDeployAccepted(template: TemplateMeta, name: string | undefined, accepted: PublicRunAcceptance) {
+  const acceptance = await lifecycleAcceptance(accepted);
   return successResponse(
     {
       template: template.id,
       name: name || null,
       accepted: true,
+      id: accepted.id ?? null,
+      app_name: accepted.app_name ?? null,
       ...acceptance,
     },
-    acceptance.run_id
-      ? `Template deploy accepted for ${template.name ?? template.id} (run ${acceptance.run_id}, status ${acceptance.public_status ?? "unobserved"}). Track its terminal outcome with varity_deploy_status.`
-      : `The template deploy command returned success for ${template.name ?? template.id} without a durable tracking reference. The terminal outcome is not proven; inspect varity_deploy_status before reporting completion.`
+    `${acceptanceSummary(`Template deploy of ${template.name ?? template.id}`, accepted.id, acceptance)} Price: ${monthlyLabel(template)}.`
   );
-}
-
-async function fetchTemplateCatalog(execute: typeof execVaritykit = execVaritykit): Promise<TemplateMeta[]> {
-  const result = await execute("app", ["templates", "--json"], { timeout: 120_000 });
-  if (result.exitCode !== 0) {
-    if (isOutdatedVaritykit(result)) throw new VaritykitOutdatedError();
-    const detail = (result.stderr || result.stdout || "").trim() || "unknown error";
-    throw new Error(detail);
-  }
-  const parsed = JSON.parse(result.stdout) as { templates?: TemplateMeta[] };
-  return Array.isArray(parsed.templates) ? parsed.templates : [];
-}
-
-function findTemplate(templates: TemplateMeta[], id: string): TemplateMeta | undefined {
-  const normalized = id.trim();
-  return templates.find((t) => t.id === normalized);
 }
 
 function monthlyLabel(template: TemplateMeta): string {
   const monthly = template.pricing?.monthlyUsd;
-  if (typeof monthly !== "number" || !Number.isFinite(monthly)) return "pricing unavailable from gateway catalog";
-  return `~$${monthly.toLocaleString("en-US")}/mo estimate`;
+  if (typeof monthly !== "number" || !Number.isFinite(monthly)) return "price unavailable";
+  return monthlyMaximum(monthly);
 }
 
 function hardwareLabel(template: TemplateMeta): string {
@@ -82,19 +101,21 @@ function hardwareLabel(template: TemplateMeta): string {
     typeof hardware.cpu === "number" ? `${hardware.cpu} CPU` : null,
     typeof hardware.memory_gb === "number" ? `${hardware.memory_gb} GiB RAM` : null,
     typeof hardware.ephemeral_gb === "number" ? `${hardware.ephemeral_gb} GiB ephemeral storage` : null,
+    typeof template.volume?.sizeGb === "number" ? `${template.volume.sizeGb} GiB persistent volume` : null,
   ].filter(Boolean);
   return parts.length > 0 ? parts.join(", ") : "hardware profile unavailable";
 }
 
 function summarizeTemplate(template: TemplateMeta): string {
-  const required = template.requiredEnv?.length ? template.requiredEnv.join(", ") : "none";
+  const requiredEnv = requiredEnvOf(template);
+  const required = requiredEnv.length ? requiredEnv.join(", ") : "none";
   const access = template.private ? "private" : "public";
-  return `${template.id} (${template.name ?? template.id}), ${access}, ${hardwareLabel(template)}. ${template.description ?? ""} Required env: ${required}.`;
+  return `${template.id} (${template.name ?? template.id}), ${access}, ${hardwareLabel(template)}, ${monthlyLabel(template)}. ${template.description ?? ""} Required env: ${required}.`;
 }
 
 async function listTemplates() {
   try {
-    const templates = await fetchTemplateCatalog();
+    const templates = await getTemplates<TemplateMeta>();
     const summary = templates.map(summarizeTemplate).join("\n");
     return successResponse(
       { templates, count: templates.length },
@@ -106,86 +127,94 @@ async function listTemplates() {
 }
 
 async function templateInfo(id: string) {
+  let template: TemplateMeta;
   try {
-    const templates = await fetchTemplateCatalog();
-    const template = findTemplate(templates, id);
-    if (!template) {
-      return errorResponse(
-        "TEMPLATE_NOT_FOUND",
-        `Unknown or uncertified template "${id}".`,
-        `Run varity_list_templates to see certified template IDs.`
-      );
-    }
-    return successResponse(
-      { template },
-      `${template.name ?? template.id}\n\n${template.description ?? ""}\n\n` +
-        `Category: ${template.category ?? "unknown"}\n` +
-        `Framework: ${template.framework ?? "unknown"}\n` +
-        `Access: ${template.private ? "private" : "public"}\n` +
-        `Hardware: ${hardwareLabel(template)}\n` +
-        `Pricing: ${monthlyLabel(template)}\n` +
-        `Required env vars: ${template.requiredEnv?.length ? template.requiredEnv.join(", ") : "(none)"}\n` +
-        `Certification: ${template.certification?.state ?? "unknown"}`
-    );
+    template = await getTemplate<TemplateMeta>(id.trim());
   } catch (error) {
-    return catalogError(error);
+    return catalogError(error, id);
   }
+  const requiredEnv = requiredEnvOf(template);
+  return successResponse(
+    { template },
+    `${template.name ?? template.id}\n\n${template.description ?? ""}\n\n` +
+      `Category: ${template.category ?? "unknown"}\n` +
+      `Framework: ${template.framework ?? "unknown"}\n` +
+      `Access: ${template.private ? "private" : "public"}\n` +
+      `Hardware: ${hardwareLabel(template)}\n` +
+      `Pricing: ${monthlyLabel(template)}\n` +
+      `Required env vars: ${requiredEnv.length ? requiredEnv.join(", ") : "(none)"}\n` +
+      `Certification: ${template.certification?.state ?? "unknown"}`
+  );
 }
 
-export async function deployTemplate(
-  templateId: string,
-  name?: string,
-  execute: typeof execVaritykit = execVaritykit
-) {
-  let template: TemplateMeta | undefined;
+export async function deployTemplate(templateId: string, name?: string, envSource?: TemplateEnvSource) {
+  let template: TemplateMeta;
   try {
-    const templates = await fetchTemplateCatalog(execute);
-    template = findTemplate(templates, templateId);
-    if (!template) {
-      return errorResponse(
-        "TEMPLATE_NOT_FOUND",
-        `Unknown or uncertified template "${templateId}".`,
-        `Run varity_list_templates to see certified template IDs.`
-      );
-    }
+    template = await getTemplate<TemplateMeta>(templateId.trim());
   } catch (error) {
-    return catalogError(error);
+    return catalogError(error, templateId);
   }
 
-  const requiredEnv = template.requiredEnv ?? [];
-  if (template.private || requiredEnv.length > 0) {
+  const requiredEnv = requiredEnvOf(template);
+  // Required settings come only from the project's .env on this computer (stdio, P9-ENV).
+  const envFromFile = requiredEnv.length > 0 && !template.private && envSource?.path !== undefined;
+  if (template.private || (requiredEnv.length > 0 && !envFromFile)) {
     const restriction = [
       template.private ? "private access" : null,
       requiredEnv.length > 0 ? `required environment variables (${requiredEnv.join(", ")})` : null,
     ].filter(Boolean).join(" and ");
+    const action = !template.private && envSource
+      ? `Ask the user to put ${requiredEnv.join(", ")} in a .env file in their project folder, then call this again with path set to that folder. Never put the values in chat.`
+      : "Configure and deploy private or secret-bearing templates through the Developer Portal or another approved secret-safe interface. Never place secret values in chat or MCP arguments.";
     return errorResponse(
       "SECURE_ENV_CONFIGURATION_REQUIRED",
-      `Template ${template.id} uses ${restriction}, which this MCP deployment tool does not configure.`,
-      "Configure and deploy private or secret-bearing templates through the Developer Portal or another approved secret-safe interface. Never place secret values in chat or MCP arguments."
+      `Template ${template.id} uses ${restriction}, which this MCP deployment tool does not configure${!template.private && envSource ? " without a .env file" : ""}.`,
+      action
     );
   }
-
-  const args: string[] = ["deploy", "--template", template.id];
-  if (name) args.push("--name", name);
-
-  const result = await execute("app", args, { timeout: 300_000 });
-  if (result.exitCode === 0) {
-    return templateDeployAccepted(template, name, result.stdout);
+  let env: Record<string, string> | undefined;
+  if (envFromFile) {
+    const read = await envSource!.read(envSource!.path!, envSource!.envFile ?? ".env", requiredEnv, `a new ${template.name ?? template.id} app`, envSource!.confirm);
+    if (!read.ok) return read.response;
+    env = read.env;
   }
 
-  const errorOutput = (result.stderr || result.stdout || "").trim();
-  return errorResponse(
-    "DEPLOY_FAILED",
-    `Template deploy failed for ${template.id}: ${errorOutput || "unknown error"}`,
-    "Check that you are logged in and inspect the CLI error before retrying."
-  );
+  return withoutValues(await sendTemplateDeploy(template, name, env), Object.values(env ?? {}));
 }
 
-export function registerAgentTools(server: McpServer): void {
+async function sendTemplateDeploy(template: TemplateMeta, name: string | undefined, env: Record<string, string> | undefined) {
+  try {
+    return await templateDeployAccepted(template, name, await postTemplateDeploy(template.id, name, env));
+  } catch (error) {
+    if (error instanceof VarityPublicApiError) {
+      return errorResponse(error.code, error.message, error.action ?? "Check the request with varity_template_info and retry.");
+    }
+    return errorResponse("DEPLOY_FAILED", `Template deploy failed for ${template.id}.`, "Retry the request.");
+  }
+}
+
+/** `path` / `env_file` inputs, registered only when a local env reader is injected (stdio). */
+const envInputs = {
+  path: z
+    .string()
+    .optional()
+    .describe("Absolute path to the project folder whose .env file holds the template's required settings (only for templates that need them)."),
+  env_file: z
+    .string()
+    .optional()
+    .describe("The settings file's name in that folder (default .env). Values are read on this computer and never go through chat."),
+  confirm: z
+    .boolean()
+    .optional()
+    .describe("Set to true only after the user agreed to send the listed setting names (needed when this editor cannot ask the user itself)."),
+};
+
+/** The certified template tools (both toolsets); `readEnv` (stdio only) lets a template take its required settings from .env. */
+export function registerTemplateTools(server: McpServer, readEnv?: ProjectEnvReader): void {
   server.registerTool(
     "varity_list_templates",
     {
-      annotations: { readOnlyHint: true },
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
       title: "List Certified Varity Templates",
       description:
         "List the certified Varity deploy templates from the gateway-owned catalog. Use this before deploying a template.",
@@ -197,7 +226,7 @@ export function registerAgentTools(server: McpServer): void {
   server.registerTool(
     "varity_template_info",
     {
-      annotations: { readOnlyHint: true },
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
       title: "Show Varity Template Details",
       description:
         "Show full details for a certified Varity template: required env, resources, access mode, hardware profile, and certification state.",
@@ -211,25 +240,33 @@ export function registerAgentTools(server: McpServer): void {
   server.registerTool(
     "varity_deploy_template",
     {
-      annotations: { destructiveHint: true },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
       title: "Deploy a Varity Template",
-      description:
-        "Deploy a public certified Varity template that declares no required environment variables. Private or secret-bearing templates are refused; call varity_template_info first.",
+      description: readEnv
+        ? "Deploy a public certified Varity template. Call varity_template_info first: if it lists required env vars, ask the user to put them in a .env file in their project folder and pass that folder as path (values never go through chat). Private templates are refused."
+        : "Deploy a public certified Varity template that declares no required environment variables. Private or secret-bearing templates are refused; call varity_template_info first.",
       inputSchema: {
         template: z.string().describe("Template ID from varity_list_templates."),
         name: z
           .string()
           .optional()
           .describe("Memorable deployment name. Defaults to <template>-derived name if omitted."),
+        ...(readEnv ? envInputs : {}),
       },
     },
-    async ({ template, name }) => deployTemplate(template, name)
+    async ({ template, name, path, env_file, confirm }: { template: string; name?: string; path?: string; env_file?: string; confirm?: boolean }) =>
+      deployTemplate(template, name, readEnv ? { read: readEnv, path, envFile: env_file, confirm } : undefined)
   );
+}
+
+/** The template tools plus their backward-compatible agent aliases (stdio toolset). */
+export function registerAgentTools(server: McpServer, readEnv?: ProjectEnvReader): void {
+  registerTemplateTools(server, readEnv);
 
   server.registerTool(
     "varity_list_agents",
     {
-      annotations: { readOnlyHint: true },
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
       title: "List Available AI Agent Templates",
       description:
         "Backward-compatible alias for varity_list_templates. Returns the gateway-owned certified template catalog, not a hardcoded MCP list.",
@@ -241,7 +278,7 @@ export function registerAgentTools(server: McpServer): void {
   server.registerTool(
     "varity_agent_info",
     {
-      annotations: { readOnlyHint: true },
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
       title: "Show AI Agent Template Details",
       description:
         "Backward-compatible alias for varity_template_info. Pass a certified template ID from varity_list_templates.",
@@ -255,7 +292,7 @@ export function registerAgentTools(server: McpServer): void {
   server.registerTool(
     "varity_deploy_agent",
     {
-      annotations: { destructiveHint: true },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
       title: "Deploy an AI Agent Template",
       description:
         "Backward-compatible alias for varity_deploy_template. Deploys only public certified templates with no required environment variables; private or secret-bearing templates are refused.",
