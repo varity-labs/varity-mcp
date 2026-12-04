@@ -77,6 +77,7 @@ lifecycle state.
 | CLI bridge | argv arrays, bounded timeouts/output, normalized environment, durable run-reference extraction | `src/utils/cli-bridge.ts` | `test/cli-bridge-env.mjs`, `test/lifecycle-outcomes.mjs` |
 | Public-interface client | the one HTTP client for every Cloud read and lifecycle mutation (deploy, delete, redeploy, env, run status, machines); `VARITY_API_KEY ?? VARITY_DEPLOY_KEY` auth, `source: "mcp"` on create, bounded timeout, normalized errors; no copied pricing or lifecycle state | `src/utils/public-api.ts` | `test/public-api-client.mjs`, `test/public-api-budget.mjs`, `test/lifecycle-outcomes.mjs`, `test/credits-billing.mjs`, status/log tests |
 
+| Public-interface client | the one HTTP client for every Cloud read and lifecycle mutation (deploy, delete, redeploy, env, run status, machines); `VARITY_API_KEY ?? VARITY_DEPLOY_KEY` auth, `source: "mcp"` on application create (strict GPU container create passes its five-key body unchanged), bounded timeout, normalized errors; no copied pricing or lifecycle state | `src/utils/public-api.ts` | `test/public-api-client.mjs`, `test/public-api-budget.mjs`, `test/lifecycle-outcomes.mjs`, `test/billing-refusals.mjs`, `test/agent-journey-contract.mjs`, status/log tests |
 | Local GitHub helper | credentials come from process environment or `gh`; clean remote URL; normal non-force push | `src/tools/create-repo.ts` | cleanup contract plus Git behavior review |
 | Runtime telemetry | opt-in spans/logs/metrics/errors; protected inputs and stdout excluded | `src/telemetry.ts`, `src/runtime-shutdown.ts`, `src/utils/logger.ts` | telemetry, logger, and shutdown tests |
 
@@ -105,6 +106,14 @@ all four MCP hints (readOnly, destructive, idempotent, openWorld) explicitly;
 | Deployment list/status/logs | MCP tool → public-interface adapter | Owner-scoped response is authoritative for this client |
 | Cost estimate | MCP tool → public pricing/deployment interface | Profile keys, currency, billing model, and values are returned by the live owner; the tool adds the exact credit equivalent (100 credits = $1) |
 
+| Delete and reapply | MCP tool → public-interface client → `DELETE`/`POST .../redeploy` | Status is the run's `public_status` from `GET /api/deployments/runs/:id`; no run or an unreadable run is `null` (unobserved) |
+| CPU machines (list/create/delete) | `src/tools/machines.ts` → public-interface client → `POST /api/pricing/machine-quote`, `POST`/`DELETE /api/machines` (Idempotency-Key) | Create needs the caller's SSH public key; delete polls `GET /api/machines/:id` until `billing.state` is `stopped` (≤ 600 s), an unread state stays `null` (unobserved); GPU machines are out of MCP scope |
+| GPU container profiles/quote/create | `src/tools/gpu-containers.ts` → the same public-interface client → authenticated v2 `GET /api/deployment-profiles`, `POST /api/pricing/accelerator-quote`, strict `POST /api/deployments` | Profile resources, runtime, locations, price and nullable availability pass through unchanged. Quote and create are separate calls: create requires the explicitly supplied customer-approved quote token and caller public key, sends exactly five body keys plus an Idempotency-Key header, and never injects source/image/VM fields. Common deployment status/delete own the rest of the journey; no second lifecycle or provider logic. `test/gpu-container-tools.mjs` crosses real MCP transport using an actual Gateway-producer catalog fixture. |
+| Template list/detail/deploy | MCP tool → CLI bridge → `varitykit` | Catalog, certification, hardware, and price fields are downstream-owned |
+| Migration preview | temporary clone → `varitykit migrate apply --dry-run` → exact cleanup | URL-based apply/deploy fails closed until transformed-source custody is explicit |
+| Deployment list/status/logs | MCP tool → public-interface adapter | Owner-scoped response is authoritative for this client; the returned `id` is the served `operation_deployment_id` (the id `varity_deploy` returned) when present, else the row id; a URL the owner has not assigned is omitted, served `execution_class` and nullable SSH `access` are retained identically in list and detail, and month-to-date accrual under an unobserved `billing.state` is `"unavailable"`, never 0 |
+| Cost estimate | MCP tool → public `GET /api/pricing?profile=` (no auth) or the owner-scoped deployment billing block | Profile keys, currency, billing model, and values are returned by the live owner under their served field names; USD only, no other unit |
+| Balance | `varity_balance` → deploy-key-authenticated public `GET /api/credits/balance` | The key selects its owner. Only available, reserved and owed amounts are projected, as exact decimal USD strings; missing or malformed money and failed reads remain unavailable. No portal-session billing details are requested. |
 | Docs search | MCP tool → public `llms-full.txt`/`llms.txt` | Five-minute process cache; stale entries are not served after expiry if refresh fails |
 | Build, install, browser, dev server, repository creation | local process/filesystem adapters | Operate on the invoking user's machine and credentials |
 
@@ -283,6 +292,8 @@ conflicting, malformed or unreadable tag custody refuses publication.
 `server.json` versions equal to the package version. A hand publish carries no
 npm provenance, so the GitHub Release records the npm `dist.integrity`.
 Publish with plain `npm publish` from the clean clone at the release commit; never `--ignore-scripts` (or `ignore-scripts=true` in any npmrc or env), never a tarball, never `yarn npm publish`: each skips `prepublishOnly` and with it this gate.
+
+GPU container coverage verifies discovery, approved quote custody, exact create body, private-key/unknown-argument refusal, served SSH access, unknown inventory/billing facts and common deletion acceptance through MCP transport. Its checked-in v2 fixture is the actual Gateway collector output over a recorded native fixture; it proves schema compatibility, not current orderability or paid workload use.
 
 High-value coverage includes CLI environment normalization, stderr-only logging,
 public URL liveness classification, log completeness/freshness, lifecycle
