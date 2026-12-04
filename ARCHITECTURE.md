@@ -114,6 +114,7 @@ all four MCP hints (readOnly, destructive, idempotent, openWorld) explicitly;
 | Deployment list/status/logs | MCP tool → public-interface adapter | Owner-scoped response is authoritative for this client; the returned `id` is the served `operation_deployment_id` (the id `varity_deploy` returned) when present, else the row id; a URL the owner has not assigned is omitted, served `execution_class` and nullable SSH `access` are retained identically in list and detail, and month-to-date accrual under an unobserved `billing.state` is `"unavailable"`, never 0 |
 | Cost estimate | MCP tool → public `GET /api/pricing?profile=` (no auth) or the owner-scoped deployment billing block | Profile keys, currency, billing model, and values are returned by the live owner under their served field names; USD only, no other unit |
 | Balance | `varity_balance` → deploy-key-authenticated public `GET /api/credits/balance` | The key selects its owner. Only available, reserved and owed amounts are projected, as exact decimal USD strings; missing or malformed money and failed reads remain unavailable. No portal-session billing details are requested. |
+| Cost estimate | MCP tool → public pricing/deployment interface | Profile keys, currency, billing model, and values are returned by the live owner; the tool adds the credit equivalent at the served `credit_policy.creditsPerUsd`, or `null` (credits unavailable) when the policy cannot be read |
 | Docs search | MCP tool → public `llms-full.txt`/`llms.txt` | Five-minute process cache; stale entries are not served after expiry if refresh fails |
 | Build, install, browser, dev server, repository creation | local process/filesystem adapters | Operate on the invoking user's machine and credentials |
 
@@ -251,6 +252,10 @@ or release state.
   `insufficient_credits`), which keep their code and get one fixed user-facing
   message and action. Transport failures become `VARITY_API_UNREACHABLE`.
 
+  code/message/action fields, except a 402/503 whose code is one of the closed
+  billing codes served in `credit_policy.errorCodes` (`GET /api/pricing`),
+  which keeps its code and gets MCP copy; an unreadable policy leaves the
+  error unchanged. Transport failures become `VARITY_API_UNREACHABLE`.
 - Public URL liveness probes are observations for the current status response;
   they do not mutate canonical deployment state.
 - User-controlled values remain argv entries or encoded URL components, never
