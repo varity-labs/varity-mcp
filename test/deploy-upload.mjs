@@ -144,7 +144,7 @@ test("a folder with no GitHub repo is uploaded privately and deployed, secrets k
   try {
     const { out, text, calls } = await callTool({ [SOURCES]: [SLOT()], [PUT]: [SEALED], [CREATE]: [ACCEPTED] }, { path: dir });
     assert.equal(out.success, true, text);
-    assert.deepEqual(calls.slice(0, 3).map((call) => call.route), [SOURCES, PUT, CREATE]);
+    assert.deepEqual(calls.slice(0, 3).map((call) => call.route), ["GET /api/deployments/my-site", SOURCES, PUT]);
 
     const put = route(calls, PUT)[0];
     assert.equal(put.origin, "https://gw.test");
@@ -187,7 +187,7 @@ for (const [label, refusal] of [
       assert.match(out.error.suggestion, /varity_list_templates/);
       assert.match(out.error.suggestion, /ask first/);
       // R1 M3: the private-copy route is asked next (after the app lookup, PLAN-W2); off too (404 here), so nothing was created.
-      assert.deepEqual(calls.map((call) => call.route), [SOURCES, "GET /api/deployments/my-site", "POST /api/github/hosted-repositories"], "no upload and no create");
+      assert.deepEqual(calls.map((call) => call.route), ["GET /api/deployments/my-site", SOURCES, "GET /api/deployments/my-site", "POST /api/github/hosted-repositories"], "no upload and no create");
     } finally {
       cleanup();
     }
@@ -320,7 +320,7 @@ test("the key is never sent to an upload_url outside the gateway API", async () 
     slot[1] = { ...slot[1], upload_url: "https://elsewhere.test/put" };
     const { out, calls } = await callTool({ [SOURCES]: [slot] }, { path: dir });
     assert.equal(out.success, false);
-    assert.deepEqual(calls.map((call) => call.route), [SOURCES]);
+    assert.deepEqual(calls.map((call) => call.route), ["GET /api/deployments/my-site", SOURCES]);
   } finally {
     cleanup();
   }
