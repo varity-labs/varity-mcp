@@ -91,24 +91,42 @@ function unreadableRepository(repoUrl: string | undefined, canUpload: boolean, s
   const slug = repoUrl?.match(/github\.com[/:]([^/]+\/[^/]+?)(?:\.git)?\/?$/)?.[1] ?? "<owner>/<repo>";
   const publish =
     `Only if the user decides to publish the code can the repository be made public (gh repo edit ${slug} --visibility public --accept-visibility-change-consequences); ask first.`;
-  if (canUpload && state.upload === "available") {
-    return [
-      "Varity could not read this repository: it is private or does not exist. Nothing was deployed and nothing was charged.",
-      "Offer this first, in plain words: \"I'll upload your project folder to Varity instead; nothing is published to GitHub.\" " +
-        "Then call varity_deploy again with path set to the project folder and source \"upload\" (no repo_url). " +
-        "Other paths without a public repository: a ready-made Varity template (varity_list_templates) or a prebuilt container image (image argument). " +
-        publish,
-    ];
-  }
-  const tryUpload =
-    canUpload && state.upload === "unknown"
-      ? "If the user wants their own folder online, you may try varity_deploy with path set to the project folder and source \"upload\", " +
-        "but do not promise it works: if it answers UPLOAD_UNAVAILABLE, Varity can't take a folder from this computer yet. "
-      : "";
+  // The upload route has answered "available" on this process: the upload leads.
+  if (canUpload && state.upload === "available") return uploadLeads(publish);
+  // An upload has answered "unavailable": the no-GitHub copy says so and still offers the folder.
+  if (canUpload && state.upload === "unavailable") return uploadRefused(publish);
+  // No upload attempt yet: the no-GitHub copy offers the folder without a promise.
+  return uploadUnknown(publish);
+}
+
+function uploadLeads(publish: string): [string, string] {
+  return [
+    "Varity could not read this repository: it is private or does not exist. Nothing was deployed and nothing was charged.",
+    "Offer this first, in plain words: \"I'll upload your project folder to Varity instead; nothing is published to GitHub.\" " +
+      "Then call varity_deploy again with path set to the project folder and source \"upload\" (no repo_url). " +
+      "Other paths without a public repository: a ready-made Varity template (varity_list_templates) or a prebuilt container image (image argument). " +
+      publish,
+  ];
+}
+
+function uploadRefused(publish: string): [string, string] {
   return [
     sayExactly("Varity can't read this project's code on GitHub: it is private or does not exist. Nothing was deployed or charged."),
-    `Explain this plainly${canUpload && state.upload === "unavailable" ? ` (${NO_FOLDER_YET})` : ""}. ${NO_GITHUB_PATH} ` +
-      tryUpload +
+    `Explain this plainly (${NO_FOLDER_YET}). ${NO_GITHUB_PATH} ` +
+      "For developers, paths that need no public repository: a ready-made Varity template (varity_list_templates) " +
+      "or a prebuilt container image (image argument). " +
+      publish,
+  ];
+}
+
+function uploadUnknown(publish: string): [string, string] {
+  return [
+    sayExactly("Varity can't read this project's code on GitHub: it is private or does not exist. Nothing was deployed or charged."),
+    "Explain this plainly. " +
+      NO_GITHUB_PATH +
+      " " +
+      "If the user wants their own folder online, you may try varity_deploy with path set to the project folder and source \"upload\", " +
+      "but do not promise it works: if it answers UPLOAD_UNAVAILABLE, Varity can't take a folder from this computer yet. " +
       "For developers, paths that need no public repository: a ready-made Varity template (varity_list_templates) " +
       "or a prebuilt container image (image argument). " +
       publish,
