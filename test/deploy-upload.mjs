@@ -88,10 +88,10 @@ function stubGateway(routes) {
   return { calls, restore: () => { globalThis.fetch = original; } };
 }
 
-async function callTool(routes, args, toolset) {
+async function callTool(routes, args, toolset, serverOptions) {
   const stub = stubGateway(routes);
   const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();
-  await createVarityServer(toolset ? { toolset } : undefined).connect(serverSide);
+  await createVarityServer({ ...(toolset ? { toolset } : {}), ...serverOptions }).connect(serverSide);
   const client = new Client({ name: "u6-test", version: "1" });
   await client.connect(clientSide);
   try {
@@ -259,6 +259,33 @@ test("J-14: once an upload worked, an explicit private repo_url offers the folde
   const publish = suggestion.indexOf("--visibility public");
   assert.ok(upload >= 0 && upload < template && template < publish, suggestion);
   assert.match(suggestion, /source "upload"/);
+});
+
+test("canUpload false (remote toolset) omits the try-upload sentence", async () => {
+  // #107: uploadUnknown must gate the try-upload sentence on canUpload && unknown, exactly as the old tryUpload did.
+  const { out } = await callTool({
+    [CREATE]: [[422, { code: "source_repository_unreadable", message: "x" }]],
+  }, { repo_url: "https://github.com/acme/secret-app" }, "remote", { credentialProvider: async () => "deploy-key" });
+  assert.equal(out.error.code, "source_repository_unreadable");
+  assert.doesNotMatch(out.error.suggestion, /source "upload"/);
+});
+
+test("canUpload with upload still unknown keeps the try-upload sentence", async () => {
+  // A folder whose origin is a private repo: the folder is available (canUpload), no upload attempt ran yet (unknown).
+  const { dir, cleanup } = project({ origin: "https://github.com/acme/secret-app.git" });
+  const cwd = process.cwd();
+  try {
+    process.chdir(dir); // no path arg: the folder is found via cwd (not explicit), so create runs and can answer unreadable
+    const { out } = await callTool({
+      [CREATE]: [[422, { code: "source_repository_unreadable", message: "x" }]],
+      // No SOURCES route here: upload stays "unknown" while canUpload is true.
+    }, {});
+    assert.equal(out.error.code, "source_repository_unreadable");
+    assert.match(out.error.suggestion, /you may try varity_deploy with path set to the project folder and source "upload"/);
+  } finally {
+    process.chdir(cwd);
+    cleanup();
+  }
 });
 
 test("the remote toolset keeps the no-folder copy: no upload promise, no path or source input", async () => {
