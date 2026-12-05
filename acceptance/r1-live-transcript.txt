@@ -1,21 +1,44 @@
-R1 live acceptance — 2026-11-20T18:58Z..19:06Z (UTC)
-Gateway: https://varity.app (gateway 1.14.192 @ 825be3c9; deploy-api 0.5.398 @ 575a6234)
-Flag: VARITY_HOSTED_REPOS_DEPLOY_KEYS_ENABLED=true on both gateway replicas (release ops 84d4a770)
-Tool: @varity-labs/mcp 2.3.30 (dist built at 51ff8000), in-memory MCP client, VARITY_GATEWAY_URL=https://varity.app
+R2 live acceptance — 2026-11-30T03:59:40Z..04:15Z (UTC)
+Gateway: https://varity.app (gateway 1.14.192 @ 825be3c9, from GET /health)
+Flag: VARITY_HOSTED_REPOS_DEPLOY_KEYS_ENABLED=true — a folder deploy created source "varity_private_repository", and its private copy was deleted after the deployment (GET /api/github/hosted-repositories returned 0 matching repositories).
+Tool: @varity-labs/mcp 2.3.31, packed tarball varity-labs-mcp-2.3.31.tgz sha256 e14866ad63af25f6e67fb92db5b7f70d89bc9b4e27b4333146c5a4026cd6b9d3
+Run: tarball installed under /tmp/opencode/r2-live/app; the installed stdio entrypoint ran with a clean HOME=/tmp/opencode/r2-live/home and VARITY_GATEWAY_URL=https://varity.app. Only deployments created by this run were touched.
 
-1. varity_deploy {path:<tmp>/r1folder, source:"upload", app_name:"r1-live-mwpcgmxx"}
-   -> success: accepted; source "varity_private_repository"; saved_files 1; left_out_count 0
-      id 12c8d760-a631-41d0-86b5-b35aeb661910; run a34b77a8-92a2-4a4e-b635-ed21d68eddce; status deploying
-   Hosted private copy created: varity-labs/0b3161f5d27e925f-r1-live-mwpcgmxx (private; created_by=deploy_key)
-2. GET /api/deployments/12c8d760-a631-41d0-86b5-b35aeb661910
-   -> status live; outcome deployment_succeeded at 2026-11-20T19:01:03Z; public_url https://varity.app/r1-live-mwpcgmxx/
-3. GET https://varity.app/r1-live-mwpcgmxx/
-   -> HTTP 200; body contains "R1-LIVE-MARKER-r1-live-mwpcgmxx"
-4. Cross-owner: POST /api/github/changes repo=varity-labs/ffffffffffffffff-r1-live-mwpcgmxx
-   -> HTTP 403; code "repo_authority_required"; retryable false
-5. varity_delete_deployment {deployment:"r1-live-mwpcgmxx"}
-   -> deleted true; outcome deployment_deleted; source_copy "deletion_queued"
-6. GET /api/github/hosted-repositories
-   -> 0 repositories matching r1-live-mwpcgmxx (private copy removed)
+1. E3 unreadable-repo copy — PASS (2026-11-30T03:59:40Z)
+   varity_deploy {repo_url:https://github.com/varity-labs/r2-missing-<epoch>, app_name:r2-acc-<epoch>-e3}
+   -> isError true; code source_repository_unreadable
+   message: "Varity can't read this project's code on GitHub: it is private or does not exist. Nothing was deployed or charged. The way to get it online today without GitHub is Varity's Chat and Build: describe the app, and Varity builds it and publishes it to a live address: https://developer.store.varity.so/dashboard/ai-gateway?tab=chat&mode=build"
+   suggestion: "If the user wants their own folder online, you may try varity_deploy with path set to the project folder and source \"upload\", but do not promise it works: if it answers UPLOAD_UNAVAILABLE, Varity can't take a folder from this computer yet. For developers, a ready-made Varity template (varity_list_templates) or a prebuilt container image (image argument) also works. If you choose to make the code public on GitHub, you can then deploy it from there; ask first."
+   Checks: no "Tell the user exactly this", no "gh repo edit", no "--visibility public", no repository slug in the answer; Chat and Build, the local-folder branch, and the public-repo branch are all present.
+
+2. T5 real failed-build logs — PASS (2026-11-30T04:03:30Z..04:07:51Z)
+   octocat/Hello-World and github/gitignore answered source_unsupported at create ("Could not detect project type"), so no deployment existed to log.
+   Deployed gothinkster/vue-realworld-example-app as r2-acc-<epoch>-t5b:
+   -> status failed; outcome {classification:"expected_rejection", stage:"build", code:"configuration_rejected", action_code:"check_configuration"}
+   varity_deploy_logs -> 1 line, every line a string, 0 lines double-quoted:
+   "error during build: Build failed with 1 error: [UNRESOLVED_IMPORT] Could not resolve '../realworld/assets/theme/styles.css' in src/main.js │ ╰──────────────────── Module not found. errors: [Getter/Setter]"
+   (gothinkster/react-redux-realworld-example-app built live instead; it was deleted as ours.)
+
+3. G6 zero-dependency install — PASS (2026-11-30T03:59:46Z)
+   varity_install_deps {path:<tmp zero-dep project>} -> installed true, package_count 0, already_installed true; node_modules exists afterwards
+   varity_build {path:<same>} -> success true, errors [], write of out.txt succeeded; no MISSING_NODE_MODULES
+
+4. T4 live-name replace consent — PASS (2026-11-30T03:59:46Z..04:02:24Z)
+   varity_deploy {image:"nginx:alpine", port:80, app_name:r2-acc-<epoch>-t4} -> accepted; run ae56d625-15fd-4730-ae97-ee301da65a0b
+   polled -> live; GET https://r2-acc-<epoch>-t4.varity.app -> HTTP 200, body contains "nginx"
+   varity_deploy again, same app_name, no confirm -> {confirmation_required:true, app_name:"r2-acc-<epoch>-t4", live:true, sent:false}
+   run_id before and after that call: ae56d625-15fd-4730-ae97-ee301da65a0b (unchanged; no new run/POST started)
+   varity_deploy with confirm_replace:true -> accepted; new run da0138a5-b3a4-487a-b519-72c122a355a8
+   polled -> live; GET https://r2-acc-<epoch>-t4.varity.app -> HTTP 200, body contains "nginx"
+
+5. T9 delete — PASS (2026-11-30T04:02:24Z)
+   varity_delete_deployment {deployment:r2-acc-<epoch>-t4} -> public_status deleting
+   polled -> status deleted; outcome deployment_deleted; billing.state stopped; accrued_this_month_usd 0
+   GET https://r2-acc-<epoch>-t4.varity.app -> HTTP 404
+
+Cleanup of everything else this run created (never another deployment):
+   r2-acc-<epoch>-t5a (built live) -> status deleted / deployment_deleted
+   r2-acc-<epoch>-t5b (failed build) -> status deleted / deployment_deleted
+   folder-flag probe r2-acc-<epoch>-up -> status deleted / deployment_deleted; billing.state stopped. Its private copy outlived the first delete; an idempotent varity_delete_deployment retry answered source_copy "deletion_queued", and GET /api/github/hosted-repositories then returned 0 repositories.
 
 Result: PASSED

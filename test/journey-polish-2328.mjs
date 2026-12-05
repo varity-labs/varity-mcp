@@ -74,6 +74,7 @@ test("2: doctor with no key leads with 'Not connected yet' and says connected: f
 
 test("3: an accepted deploy says it is building and usually live in under a minute", async () => {
   const { out } = await call("varity_deploy", { repo_url: "https://github.com/acme/site" }, {
+    "GET /api/deployments/site": [404, { code: "deployment_not_found", message: "Deployment not found." }],
     "POST /api/deployments": [202, { id: "d-1", app_name: "site", status: "deploying", run_id: RUN }],
   });
   assert.match(out.message, /^Building now; usually live in under a minute\. Deploy accepted/);

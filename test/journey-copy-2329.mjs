@@ -114,14 +114,16 @@ test("U-ADV/SP-2: a private-copy promise ships only behind the recorded release 
   assert.ok(verification.includes(PRIVATE_COPY_GATE), `private copy promised in ${claims.join(", ")} without the release gate in ARCHITECTURE.md ## Verification`);
 });
 
-test("E3 (fresh process): a private repo does not lead with an upload nobody has seen work", async () => {
+test("E3 (fresh process): a private repo does not lead with an upload nobody has seen work, and names no destructive command", async () => {
   const { out } = await call("varity_deploy", { repo_url: "https://github.com/acme/secret-app" }, {
     [CREATE]: [422, { code: "source_repository_unreadable", message: "x" }],
   });
   const s = out.error.suggestion;
   assert.doesNotMatch(s, /I'll upload your project folder|your code stays private/, s);
-  assert.ok(at(s, CHAT_AND_BUILD) >= 0 && at(s, CHAT_AND_BUILD) < at(s, "varity_list_templates"), s);
-  assert.ok(at(s, "varity_list_templates") < at(s, "--visibility public"), s);
+  assert.match(s, /varity_deploy with path set to the project folder and source "upload"/);
+  assert.match(s, /varity_list_templates/);
+  assert.doesNotMatch(s, /gh repo edit|--visibility public/, s);
+  assert.ok(out.error.message.includes(CHAT_AND_BUILD), out.error.message);
 });
 
 const UPLOAD_OFF = { [SOURCES]: [404, { code: "uploads_unavailable", message: "Deploying uploaded files is not available yet." }] };
@@ -311,7 +313,7 @@ test("A1/A7: no README line promises no key or no restart; the machines row name
   assert.match(login, /deploy key/);
 });
 
-test("P1 T3: the error message itself (not only the suggestion) leads with Chat and Build, developers next, GitHub last, no other host", async () => {
+test("P1 T3/G2: the message carries the one next step, with no agent directive, shell command, visibility flag or repo slug", async () => {
   const { dir, cleanup } = folder();
   let off;
   try {
@@ -322,20 +324,19 @@ test("P1 T3: the error message itself (not only the suggestion) leads with Chat 
   const { out: priv } = await call("varity_deploy", { repo_url: "https://github.com/acme/secret-app" }, {
     [CREATE]: [422, { code: "source_repository_unreadable", message: "x" }],
   });
+  assert.ok(off.error.message.startsWith("Varity can't take a folder from this computer yet."), off.error.message);
+  assert.ok(priv.error.message.startsWith("Varity can't read this project's code on GitHub:"), priv.error.message);
   for (const m of [off.error.message, priv.error.message]) {
-    const chat = at(m, CHAT_AND_BUILD);
-    const dev = at(m, "template");
-    const gh = at(m, "public on GitHub");
-    assert.ok(chat >= 0 && dev > chat && gh > dev, m);
-    assert.match(m, /only if the user asks/i);
+    assert.ok(m.includes(CHAT_AND_BUILD), m);
+    assert.doesNotMatch(m, /Tell the user exactly this:|gh repo edit|--visibility public/, m);
+    assert.doesNotMatch(m, /varity_list_templates|image argument/, `developer options belong to the suggestion: ${m}`);
     assert.doesNotMatch(m, /never suggest|hosting service/i);
   }
-  // r3: the message opens with one quoted paragraph to say verbatim; options and rules come after the quote.
-  const said = (m) => m.match(/^Tell the user exactly this: "([^"]+)"/)?.[1];
-  assert.equal(said(off.error.message),
-    `Varity can't take a folder from this computer yet. Nothing was uploaded, deployed or charged. The way to get it online today without GitHub is Varity's Chat and Build: describe the app, and Varity builds it and publishes it to a live address: ${CHAT_AND_BUILD}`);
-  assert.equal(said(priv.error.message),
-    `Varity can't read this project's code on GitHub: it is private or does not exist. Nothing was deployed or charged. The way to get it online today without GitHub is Varity's Chat and Build: describe the app, and Varity builds it and publishes it to a live address: ${CHAT_AND_BUILD}`);
+  // The private slug and the destructive publish command wait nowhere in the answer.
+  assert.doesNotMatch(`${priv.error.message} ${priv.error.suggestion}`, /acme\/secret-app|gh repo edit|--visibility public/);
+  assert.match(priv.error.suggestion, /varity_list_templates/);
+  assert.match(priv.error.suggestion, /image argument/);
+  assert.match(priv.error.suggestion, /public on GitHub/);
 });
 
 test("r3/M1: server instructions: stdio routes the local folder to varity_deploy and UPLOAD_UNAVAILABLE to Chat and Build; hosted keeps the repo order; both within 512 characters, no other-host rule, no sign-in promise", async () => {

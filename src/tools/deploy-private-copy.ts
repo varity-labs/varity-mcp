@@ -83,6 +83,8 @@ export interface FolderDeploy {
   why: string;
   /** `Date.now()` when the tool call began; every deadline counts from it. */
   startedAt: number;
+  /** mcp#111: runs after the folder is read (and packed) and before anything is sent. */
+  consent?: () => Promise<ToolResult | null>;
 }
 
 /** The one wait of a paced run (PLAN-2.3.30 §2.11); tests replace it to advance a fake clock. */
@@ -308,6 +310,16 @@ function nameInUse(appName: string) {
   );
 }
 
+/** The R8 refusal for a lookup that is not a served `deployment_not_found` (also the mcp#111 consent gate's). */
+export function appLookupRefusal(err: unknown, appName: string): ToolResult {
+  if (err instanceof VarityPublicApiError && (err.status === 429 || err.status === 503)) return busy(err);
+  return errorResponse(
+    codeOf(err),
+    `Varity could not check whether ${appName} already exists, so nothing was deployed or charged.`,
+    AGAIN
+  );
+}
+
 /**
  * Which deploy keeps what the app already has, read from the owner-scoped
  * locator before anything is saved. Only the gateway's own
@@ -324,12 +336,7 @@ async function deployTarget(deploy: FolderDeploy): Promise<Target | ToolResult> 
     app = await getDeployment(name, timeoutBefore(deploy.startedAt + PRIVATE_COPY_LIMITS.hardDeadlineMs));
   } catch (err) {
     if (err instanceof VarityPublicApiError && err.status === 404 && err.code === "deployment_not_found") return { kind: "create" };
-    if (err instanceof VarityPublicApiError && (err.status === 429 || err.status === 503)) return busy(err);
-    return errorResponse(
-      codeOf(err),
-      `Varity could not check whether ${deploy.appName} already exists, so nothing was deployed or charged.`,
-      AGAIN
-    );
+    return appLookupRefusal(err, deploy.appName);
   }
   if (app.deleted_at || app.status === "deleting" || app.status === "deleted") {
     return errorResponse(
@@ -502,6 +509,11 @@ export async function deployPrivateCopy(collected: CollectedFolder, deploy: Fold
   if (windowsNeeded(units, limits.keyUnitsPerMinute) > limits.pacedWindows) {
     return tooLarge("This folder needs more saves than one folder deploy allows.");
   }
+
+  // mcp#111: the caps above are local. Ask before the first request, then look
+  // the app up (deployTarget refuses everything but a served not-found).
+  const consent = deploy.consent ? await deploy.consent() : null;
+  if (consent) return consent;
 
   const target = await deployTarget(deploy);
   if (!("kind" in target)) return target;
