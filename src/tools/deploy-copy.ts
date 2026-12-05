@@ -17,16 +17,11 @@ const CHAT_AND_BUILD_LINE =
   `and publishes it to a live address: ${CHAT_AND_BUILD_URL}`;
 
 /**
- * The error message itself (P1 T3, r3): one quoted paragraph to say verbatim
- * (the pattern that held for sign-in), then the developer options, public
- * GitHub only if asked.
+ * The user-facing paragraph itself: the plain answer and its one next step.
+ * No agent directive and no developer options; those live in the suggestion.
  */
 export function sayExactly(paragraph: string): string {
-  return (
-    `Tell the user exactly this: "${paragraph} ${CHAT_AND_BUILD_LINE}" ` +
-    "For developers, a ready-made Varity template or a prebuilt container image also works. " +
-    "Only if the user asks: make the code public on GitHub and deploy it from there."
-  );
+  return `${paragraph} ${CHAT_AND_BUILD_LINE}`;
 }
 
 export const UPLOAD_UNAVAILABLE_ACTION =
@@ -77,7 +72,8 @@ export function deployDescription(local: boolean): string {
     "use varity_deploy_template instead. To ship new code for an app that is already deployed, push it and call " +
     "varity_deploy again with the same app_name: the same owner and workload shape updates that app in place at " +
     "the latest commit (varity_redeploy does not pick up new commits). " +
-    (local ? "For a folder, call varity_deploy again with the same path and app_name: it sends the folder again and updates that app in place. " : "") +
+    "When that app name is already live, the tool asks first: it sends nothing until the user agrees and you call it again with confirm_replace: true. " +
+    (local ? "For a folder, call varity_deploy again with the same path and app_name: it sends the folder again and updates that app in place, with the same confirm_replace consent for a live app. " : "") +
     "To stop a deployment and its billing, use varity_delete_deployment."
   );
 }

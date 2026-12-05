@@ -133,6 +133,32 @@ test("delete stops polling at the operation's execution_deadline_at and reports 
   }
 });
 
+test("include_stopped with a limit keeps a running machine ahead of a stopped one served before it", async () => {
+  const handlers = {};
+  registerMachinesTools({ registerTool: (name, _config, handler) => { handlers[name] = handler; } });
+  const stopped = `${MACHINE_ID.slice(0, -1)}1`;
+  const running = `${MACHINE_ID.slice(0, -1)}2`;
+  const stub = stubSequence([[
+    200,
+    {
+      machines: [
+        { machine_id: stopped, name: "old-box", billing: { state: "stopped" } },
+        { machine_id: running, name: "live-box", billing: { state: "active" } },
+      ],
+      inventory_status: "complete",
+    },
+  ]]);
+  try {
+    const out = payload(await handlers.varity_machines_list({ include_stopped: true, limit: 1 }));
+    assert.equal(out.success, true);
+    assert.equal(out.data.machines.length, 1);
+    assert.match(out.data.machines[0], new RegExp(`live-box \\(${running}\\): billing active`));
+    assert.match(out.message, /1 of 2 machine\(s\) listed\./);
+  } finally {
+    stub.restore();
+  }
+});
+
 test("gpu: true lists GPU VM profiles and creates a GPU virtual machine (never containers or bare metal)", async () => {
   const handlers = {};
   registerMachinesTools({ registerTool: (name, _config, handler) => { handlers[name] = handler; } });

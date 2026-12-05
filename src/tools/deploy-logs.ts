@@ -43,7 +43,8 @@ export function registerDeployLogsTool(server: McpServer): void {
       try {
         const data = await getDeploymentLogs(deployment, limit ?? 100);
         const logLines = (data.lines ?? []).map((line) => {
-          const text = typeof line.message === "string" ? line.message : JSON.stringify(line);
+          // A failed-build window serves bare strings; JSON.stringify would add a second pair of quotes.
+          const text = typeof line === "string" ? line : typeof line.message === "string" ? line.message : JSON.stringify(line);
           return stripAnsi(text);
         });
 

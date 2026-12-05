@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { access, readdir, rm, writeFile, readFile, stat } from "node:fs/promises";
+import { access, mkdir, readdir, rm, writeFile, readFile, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { successResponse, errorResponse } from "../utils/responses.js";
@@ -196,6 +196,21 @@ export function registerInstallDepsTool(server: McpServer): void {
             "MISSING_BINARIES",
             `npm install reported success but framework binaries are missing: ${exitZeroMissingBins.join(", ")}. The installation is incomplete.`,
             "Call varity_install_deps again to retry. If the issue persists, verify the Node.js version required by this package."
+          );
+        }
+
+        // A zero-dependency install exits 0 without creating node_modules, so varity_build
+        // and varity_dev_server would refuse with MISSING_NODE_MODULES/MISSING_DEPS.
+        // An empty node_modules is the correct state for a project with no declared deps.
+        try {
+          await mkdir(nodeModulesPath, { recursive: true });
+        } catch (err) {
+          // npm exited 0 but the directory varity_build needs is still absent.
+          // Reporting success here would only resurface as MISSING_NODE_MODULES.
+          return errorResponse(
+            "MISSING_NODE_MODULES",
+            `npm install reported success but node_modules could not be created: ${err instanceof Error ? err.message : String(err)}`,
+            "Check that the project directory is writable, then call varity_install_deps again."
           );
         }
 

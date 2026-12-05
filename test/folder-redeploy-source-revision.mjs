@@ -126,7 +126,8 @@ async function deploy(routes, { clock, args = {} } = {}) {
   const { dir, cleanup } = project();
   const stub = stubGateway(routes, { clock });
   try {
-    const result = await client.callTool({ name: "varity_deploy", arguments: { path: dir, ...args } });
+    // A redeploy of a live app is a replacement the user has already agreed to (mcp#111).
+    const result = await client.callTool({ name: "varity_deploy", arguments: { path: dir, confirm_replace: true, ...args } });
     return { isError: Boolean(result.isError), out: JSON.parse(result.content[0].text), calls: stub.calls };
   } finally {
     stub.restore();
@@ -143,7 +144,7 @@ const UNCONFIRMED = `Check varity_deploy_status with "${APP}" before deploying a
 test("T1: a dynamic app this private copy runs is updated in place through an approved source revision, never re-created", async () => {
   const { isError, out, calls } = await deploy(base());
   assert.equal(isError, false, JSON.stringify(out));
-  assert.deepEqual(routes(calls), [LOCATOR, HOSTED, CHANGES, APPROVALS, REVISION, RUN]);
+  assert.deepEqual(routes(calls), [LOCATOR, LOCATOR, HOSTED, CHANGES, APPROVALS, REVISION, RUN]);
   assert.deepEqual(of(calls, APPROVALS)[0].body, { action: { kind: "deploy_revision", target: `deployment:${RECORD_ID}`, fingerprint: HEAD } });
   const [revision] = of(calls, REVISION);
   assert.deepEqual(revision.body, { commit: HEAD });
@@ -158,13 +159,13 @@ test("T1: a dynamic app this private copy runs is updated in place through an ap
 test("T2: a static app with the same name is still deployed by the same-name create (it updates in place)", async () => {
   const { isError, calls } = await deploy(base({ [LOCATOR]: [detail("detail_dynamic", (d) => ({ ...d, runtime: "static" }))] }));
   assert.equal(isError, false);
-  assert.deepEqual(routes(calls), [LOCATOR, HOSTED, CHANGES, CREATE, RUN]);
+  assert.deepEqual(routes(calls), [LOCATOR, LOCATOR, HOSTED, CHANGES, CREATE, RUN]);
 });
 
 test("T3: only a served deployment_not_found means a first deploy; an unread answer never becomes a create (R8)", async () => {
   const first = await deploy(base({ [LOCATOR]: [answer("locator_not_found")] }));
   assert.equal(first.isError, false, JSON.stringify(first.out));
-  assert.deepEqual(routes(first.calls), [LOCATOR, HOSTED, CHANGES, CREATE, RUN]);
+  assert.deepEqual(routes(first.calls), [LOCATOR, LOCATOR, HOSTED, CHANGES, CREATE, RUN]);
   assert.equal(of(first.calls, CREATE)[0].body.app_name, APP);
 
   const cases = [
@@ -188,14 +189,14 @@ test("T3: only a served deployment_not_found means a first deploy; an unread ans
 test("T4: an app of that name the copy cannot update in place is refused before anything is saved", async () => {
   const otherRepo = `https://github.com/${ORG}/${PREFIX}-other`;
   const cases = [
-    ["another hosted repo", detail("detail_dynamic", (d) => ({ ...d, source: { ...d.source, repository_url: otherRepo } })), "APP_NAME_IN_USE", [LOCATOR, HOSTED]],
-    ["not GitHub", detail("detail_dynamic", (d) => ({ ...d, source: { ...d.source, repository_url: "https://gitlab.com/acme/my-site" } })), "APP_NAME_IN_USE", [LOCATOR]],
-    ["template", detail("detail_dynamic", (d) => ({ ...d, source: { type: "template", template_id: "tpl" } })), "APP_NAME_IN_USE", [LOCATOR]],
-    ["image", detail("detail_dynamic", (d) => ({ ...d, source: { type: "image" } })), "APP_NAME_IN_USE", [LOCATOR]],
-    ["legacy record", detail("detail_dynamic", (d) => ({ ...d, membership: "registry_legacy" })), "APP_NAME_IN_USE", [LOCATOR]],
-    ["owner-only source", detail("detail_dynamic", (d) => ({ ...d, source: served("detail_owner_only_source") })), "DEPLOYMENT_SOURCE_UNCONFIRMED", [LOCATOR]],
-    ["deleted", detail("detail_deleted"), "APP_BEING_DELETED", [LOCATOR]],
-    ["deleting", detail("detail_dynamic", (d) => ({ ...d, status: "deleting" })), "APP_BEING_DELETED", [LOCATOR]],
+    ["another hosted repo", detail("detail_dynamic", (d) => ({ ...d, source: { ...d.source, repository_url: otherRepo } })), "APP_NAME_IN_USE", [LOCATOR, LOCATOR, HOSTED]],
+    ["not GitHub", detail("detail_dynamic", (d) => ({ ...d, source: { ...d.source, repository_url: "https://gitlab.com/acme/my-site" } })), "APP_NAME_IN_USE", [LOCATOR, LOCATOR]],
+    ["template", detail("detail_dynamic", (d) => ({ ...d, source: { type: "template", template_id: "tpl" } })), "APP_NAME_IN_USE", [LOCATOR, LOCATOR]],
+    ["image", detail("detail_dynamic", (d) => ({ ...d, source: { type: "image" } })), "APP_NAME_IN_USE", [LOCATOR, LOCATOR]],
+    ["legacy record", detail("detail_dynamic", (d) => ({ ...d, membership: "registry_legacy" })), "APP_NAME_IN_USE", [LOCATOR, LOCATOR]],
+    ["owner-only source", detail("detail_dynamic", (d) => ({ ...d, source: served("detail_owner_only_source") })), "DEPLOYMENT_SOURCE_UNCONFIRMED", [LOCATOR, LOCATOR]],
+    ["deleted", detail("detail_deleted"), "APP_BEING_DELETED", [LOCATOR, LOCATOR]],
+    ["deleting", detail("detail_dynamic", (d) => ({ ...d, status: "deleting" })), "APP_BEING_DELETED", [LOCATOR, LOCATOR]],
   ];
   for (const [name, locator, code, sent] of cases) {
     const { isError, out, calls } = await deploy(base({ [LOCATOR]: [locator] }));
@@ -272,7 +273,7 @@ test("T5: source-revision refusals keep the live app and never fall back to a cr
 test("T6: a name that never went live (durable_only) is deployed by the create, with no approval", async () => {
   const { isError, calls } = await deploy(base({ [LOCATOR]: [detail("detail_durable_only")] }));
   assert.equal(isError, false);
-  assert.deepEqual(routes(calls), [LOCATOR, HOSTED, CHANGES, CREATE, RUN]);
+  assert.deepEqual(routes(calls), [LOCATOR, LOCATOR, HOSTED, CHANGES, CREATE, RUN]);
 });
 
 test("T7: the update starts only with at least 45 s left before the 230 s hard deadline, and no request outlives it", async () => {

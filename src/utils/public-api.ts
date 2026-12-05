@@ -450,7 +450,7 @@ export async function getDeployment(id: string, timeoutMs?: number): Promise<Pub
 }
 
 export interface DeploymentLogsResult {
-  lines: PublicLogLine[];
+  lines: Array<PublicLogLine | string>;
   count: number;
   /**
    * The public API reports `complete: false` when the returned window may be

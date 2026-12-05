@@ -88,10 +88,13 @@ function stubGateway(routes) {
   return { calls, restore: () => { globalThis.fetch = original; } };
 }
 
-async function callTool(routes, args, toolset) {
+async function callTool(routes, args, toolset, credentialProvider) {
   const stub = stubGateway(routes);
   const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();
-  await createVarityServer(toolset ? { toolset } : undefined).connect(serverSide);
+  await createVarityServer({
+    ...(toolset ? { toolset } : {}),
+    ...(credentialProvider ? { credentialProvider } : {}),
+  }).connect(serverSide);
   const client = new Client({ name: "u6-test", version: "1" });
   await client.connect(clientSide);
   try {
@@ -144,7 +147,13 @@ test("a folder with no GitHub repo is uploaded privately and deployed, secrets k
   try {
     const { out, text, calls } = await callTool({ [SOURCES]: [SLOT()], [PUT]: [SEALED], [CREATE]: [ACCEPTED] }, { path: dir });
     assert.equal(out.success, true, text);
-    assert.deepEqual(calls.slice(0, 3).map((call) => call.route), [SOURCES, PUT, CREATE]);
+    // mcp#111: the consent lookup runs before any upload.
+    assert.deepEqual(calls.slice(0, 4).map((call) => call.route), [
+      "GET /api/deployments/my-site",
+      SOURCES,
+      PUT,
+      CREATE,
+    ]);
 
     const put = route(calls, PUT)[0];
     assert.equal(put.origin, "https://gw.test");
@@ -172,6 +181,50 @@ test("a folder with no GitHub repo is uploaded privately and deployed, secrets k
   }
 });
 
+const LIVE_APP = [[200, {
+  deployment: { id: "d-1", app_name: "my-site", status: "live", runtime: "static", public_url: "https://my-site.varity.app" },
+}]];
+
+test("#111 upload: a live app name asks first and uploads nothing without consent", async () => {
+  const { dir, cleanup } = project();
+  try {
+    const { out, calls } = await callTool({
+      "GET /api/deployments/my-site": LIVE_APP,
+      [SOURCES]: [SLOT()],
+      [PUT]: [SEALED],
+      [CREATE]: [ACCEPTED],
+    }, { path: dir, source: "upload" });
+    assert.equal(out.success, true, JSON.stringify(out));
+    assert.equal(out.data.confirmation_required, true, JSON.stringify(out));
+    assert.equal(out.data.app_name, "my-site");
+    assert.equal(out.data.sent, false);
+    assert.equal(route(calls, SOURCES).length, 0, calls.map((call) => call.route).join(", "));
+    assert.equal(route(calls, PUT).length, 0);
+    assert.equal(route(calls, CREATE).length, 0);
+  } finally {
+    cleanup();
+  }
+});
+
+test("#111 upload: consent replaces the live app and sends the upload", async () => {
+  const { dir, cleanup } = project();
+  try {
+    const { out, calls } = await callTool({
+      "GET /api/deployments/my-site": LIVE_APP,
+      [SOURCES]: [SLOT()],
+      [PUT]: [SEALED],
+      [CREATE]: [ACCEPTED],
+    }, { path: dir, source: "upload", confirm_replace: true });
+    assert.equal(out.success, true, JSON.stringify(out));
+    assert.equal(route(calls, SOURCES).length, 1, calls.map((call) => call.route).join(", "));
+    assert.equal(route(calls, PUT).length, 1);
+    assert.equal(route(calls, CREATE).length, 1);
+    assert.equal(route(calls, CREATE)[0].body.app_name, "my-site");
+  } finally {
+    cleanup();
+  }
+});
+
 for (const [label, refusal] of [
   ["gateway flag off (404 not_found)", [404, { code: "not_found", message: "Not found" }]],
   ["deploy-api flag off (404 uploads_unavailable)", [404, { code: "uploads_unavailable", message: "Uploads are not enabled" }]],
@@ -183,16 +236,46 @@ for (const [label, refusal] of [
       const { out, calls } = await callTool({ [SOURCES]: [refusal] }, { path: dir });
       assert.equal(out.success, false);
       assert.equal(out.error.code, "UPLOAD_UNAVAILABLE");
-      assert.match(out.error.message, /^Tell the user exactly this: "Varity can't take a folder from this computer yet\. Nothing was uploaded, deployed or charged\./);
+      assert.match(out.error.message, /^Varity can't take a folder from this computer yet\. Nothing was uploaded, deployed or charged\./);
       assert.match(out.error.suggestion, /varity_list_templates/);
       assert.match(out.error.suggestion, /ask first/);
       // R1 M3: the private-copy route is asked next (after the app lookup, PLAN-W2); off too (404 here), so nothing was created.
-      assert.deepEqual(calls.map((call) => call.route), [SOURCES, "GET /api/deployments/my-site", "POST /api/github/hosted-repositories"], "no upload and no create");
+      assert.deepEqual(calls.map((call) => call.route), ["GET /api/deployments/my-site", SOURCES, "GET /api/deployments/my-site", "POST /api/github/hosted-repositories"], "no upload and no create");
     } finally {
       cleanup();
     }
   });
 }
+
+test("#111 private copy: a live app asks first when the upload route is off", async () => {
+  const { dir, cleanup } = project();
+  const HOSTED_REPO = [201, {
+    repository: { id: 42, owner: "varity-hosted", name: "up-my-site", full_name: "varity-hosted/up-my-site", default_branch: "main", private: true },
+  }];
+  const CHANGED = [201, { branch: "b", commit_sha: "a".repeat(40), base_sha: "b".repeat(40) }];
+  const routes = {
+    "GET /api/deployments/my-site": LIVE_APP,
+    [SOURCES]: [[404, { code: "uploads_unavailable", message: "Uploading is not available." }]],
+    "POST /api/github/hosted-repositories": [HOSTED_REPO],
+    "POST /api/github/changes": [CHANGED],
+    [CREATE]: [ACCEPTED],
+  };
+  try {
+    const blocked = await callTool(routes, { path: dir });
+    assert.equal(blocked.out.success, true, JSON.stringify(blocked.out));
+    assert.equal(blocked.out.data.confirmation_required, true, JSON.stringify(blocked.out));
+    assert.equal(blocked.out.data.sent, false);
+    assert.equal(route(blocked.calls, "POST /api/github/hosted-repositories").length, 0, blocked.calls.map((call) => call.route).join(", "));
+    assert.equal(route(blocked.calls, CREATE).length, 0);
+
+    const agreed = await callTool(routes, { path: dir, confirm_replace: true });
+    assert.equal(agreed.out.success, true, JSON.stringify(agreed.out));
+    assert.equal(route(agreed.calls, "POST /api/github/hosted-repositories").length, 1);
+    assert.equal(route(agreed.calls, CREATE).length, 1);
+  } finally {
+    cleanup();
+  }
+});
 
 test("a private repo from the folder's origin is deployed by uploading the folder", async () => {
   const { dir, cleanup } = project({ origin: "git@github.com:acme/secret-app.git" });
@@ -252,11 +335,11 @@ test("J-14: once an upload worked, an explicit private repo_url offers the folde
     cleanup();
   }
   assert.equal(out.error.code, "source_repository_unreadable");
-  assert.match(out.error.message, /private or does not exist\. Nothing was deployed and nothing was charged\./);
+  assert.match(out.error.message, /private or does not exist\. Nothing was deployed or charged\./);
   const suggestion = out.error.suggestion;
   const upload = suggestion.indexOf("I'll upload your project folder to Varity instead; nothing is published to GitHub.");
   const template = suggestion.indexOf("varity_list_templates");
-  const publish = suggestion.indexOf("--visibility public");
+  const publish = suggestion.indexOf("public on GitHub");
   assert.ok(upload >= 0 && upload < template && template < publish, suggestion);
   assert.match(suggestion, /source "upload"/);
 });
@@ -264,7 +347,10 @@ test("J-14: once an upload worked, an explicit private repo_url offers the folde
 test("the remote toolset keeps the no-folder copy: no upload promise, no path or source input", async () => {
   const { out } = await callTool({
     [CREATE]: [[422, { code: "source_repository_unreadable", message: "x" }]],
-  }, { repo_url: "https://github.com/acme/secret-app" }, "remote");
+  }, { repo_url: "https://github.com/acme/secret-app" }, "remote", async () => "remote-key");
+  // With a credential the gate reads the app, the create is refused, and the
+  // hosted copy is what this test reads; without one it would only see auth.
+  assert.equal(out.error.code, "source_repository_unreadable", JSON.stringify(out));
   assert.doesNotMatch(`${out.error.message} ${out.error.suggestion}`, /folder|upload/i);
   const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();
   await createVarityServer({ toolset: "remote" }).connect(serverSide);
@@ -320,7 +406,7 @@ test("the key is never sent to an upload_url outside the gateway API", async () 
     slot[1] = { ...slot[1], upload_url: "https://elsewhere.test/put" };
     const { out, calls } = await callTool({ [SOURCES]: [slot] }, { path: dir });
     assert.equal(out.success, false);
-    assert.deepEqual(calls.map((call) => call.route), [SOURCES]);
+    assert.deepEqual(calls.map((call) => call.route), ["GET /api/deployments/my-site", SOURCES]);
   } finally {
     cleanup();
   }
@@ -430,7 +516,7 @@ test("review: deploy-api's upload flag off at create time is explained plainly",
       [SOURCES]: [SLOT()], [PUT]: [SEALED], [CREATE]: [[404, { code: "uploads_unavailable", message: "x" }]],
     }, { path: dir });
     assert.equal(out.error.code, "UPLOAD_UNAVAILABLE");
-    assert.match(out.error.message, /^Tell the user exactly this: "Varity can't take a folder from this computer yet\. Nothing was deployed or charged\./);
+    assert.match(out.error.message, /^Varity can't take a folder from this computer yet\. Nothing was deployed or charged\./);
   } finally {
     cleanup();
   }
