@@ -5,7 +5,7 @@ Scope: stable ownership, interfaces, adapters, state, security, failures, and te
 
 This repository is the public stdio MCP adapter for Varity, and the server
 factory and remote toolset that the hosted MCP mount (the gateway) builds on. Cross-repository
-concept ownership is routed by `varity-engineering/architecture/CHANGE-IMPACT.md`;
+concept ownership is routed by `engineering:architecture/CHANGE-IMPACT.md`;
 source and tests here own the package's executable behavior. Live versions,
 pricing, deployment state, and supported capability come from their executable
 owners rather than copied prose.
