@@ -45,6 +45,12 @@ const MACHINES_LIST_DEFAULT = 20;
 const MACHINES_LIST_MAX = 100;
 const billingStateOf = (machine: Record<string, unknown>) =>
   (machine.billing as { state?: unknown } | null | undefined)?.state;
+/**
+ * With `include_stopped`, served order must not let a stopped machine use the
+ * only slot a limit leaves: running and billing precede stopped. Stable within
+ * each rank, so the served order still decides otherwise.
+ */
+const stoppedLast = (machine: Record<string, unknown>) => (billingStateOf(machine) === "stopped" ? 1 : 0);
 /** One short line per machine: name, id, billing state and, when served, the SSH command (R2-1). */
 function machineLine(machine: Record<string, unknown>): string {
   const access = machine.access as { host?: unknown; port?: unknown; username?: unknown } | null | undefined;
@@ -184,7 +190,9 @@ export function registerMachinesTools(server: McpServer): void {
           ? await publicApiGet<Record<string, unknown>>(profileCatalogPath(gpu))
           : undefined;
         const all = machines.machines;
-        const wanted = include_stopped ? all : all.filter((m) => billingStateOf(m) !== "stopped");
+        const wanted = (include_stopped ? all : all.filter((m) => billingStateOf(m) !== "stopped")).sort(
+          (a, b) => stoppedLast(a) - stoppedLast(b)
+        );
         const listed = wanted.slice(0, limit ?? MACHINES_LIST_DEFAULT);
         const notListed = all.length - listed.length;
         const partial = machines.inventory_status === "partial" ? " Inventory partial; some machines could not be read." : "";
