@@ -18,6 +18,7 @@ import {
 } from "../utils/public-api.js";
 import { acceptanceSummary, checkStatusAction, lifecycleAcceptance, startUnconfirmed } from "../utils/lifecycle-acceptance.js";
 import type { CollectedFolder } from "./pack.js";
+import { replacePrompt } from "./deploy.js";
 
 /**
  * The private-copy deploy of a local folder (PLAN-R1 M3): when the upload
@@ -83,6 +84,8 @@ export interface FolderDeploy {
   why: string;
   /** `Date.now()` when the tool call began; every deadline counts from it. */
   startedAt: number;
+  /** The user already answered the live-app prompt (issue #111) with `confirm: true`. */
+  confirm?: boolean;
 }
 
 /** The one wait of a paced run (PLAN-2.3.30 §2.11); tests replace it to advance a fake clock. */
@@ -502,9 +505,14 @@ export async function deployPrivateCopy(collected: CollectedFolder, deploy: Fold
   if (windowsNeeded(units, limits.keyUnitsPerMinute) > limits.pacedWindows) {
     return tooLarge("This folder needs more saves than one folder deploy allows.");
   }
-
   const target = await deployTarget(deploy);
   if (!("kind" in target)) return target;
+  // The target resolves a live app to a revision: that same live app replaces on create, so ask first (issue #111).
+  const replay = target.kind === "revision" && deploy.confirm !== true;
+  if (replay) {
+    const live = await getDeployment(locatorName(deploy.appName), timeoutBefore(deploy.startedAt + PRIVATE_COPY_LIMITS.hardDeadlineMs)).catch(() => null);
+    return replacePrompt(deploy.appName, live ?? { id: target.id, status: "live" });
+  }
 
   const created = await withPacing(() => createHostedRepository(deploy.appName), deploy.startedAt);
   if ("err" in created) return createRefused(created.err);

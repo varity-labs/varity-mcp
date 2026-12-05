@@ -5,8 +5,10 @@ import {
   createDeployment,
   createUploadDeployment,
   createUploadSource,
+  getDeployment,
   uploadSourceArchive,
   VarityPublicApiError,
+  type PublicDeployment,
 } from "../utils/public-api.js";
 import { acceptanceSummary, checkStatusAction, lifecycleAcceptance, startUnconfirmed } from "../utils/lifecycle-acceptance.js";
 import type { CollectedFolder, PackedFolder } from "./pack.js";
@@ -55,6 +57,49 @@ export interface LocalSource {
 export function defaultAppName(source: string): string {
   const last = source.split("@")[0]!.replace(/\/+$/, "").split("/").pop()!.split(":")[0]!.replace(/\.git$/, "");
   return (last.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "") || "app").slice(0, 63);
+}
+
+/** The live app a deploy to this name would replace, if any (`GET /api/deployments/:name`). */
+async function liveApp(name: string): Promise<PublicDeployment | null> {
+  try {
+    const existing = await getDeployment(name);
+    return existing.status === "live" ? existing : null;
+  } catch {
+    // App known gone (404) or unreadable: a first deploy, never a prompt; the create proceeds.
+    return null;
+  }
+}
+
+/**
+ * A live app under this name already serves (issue #111): a create would be a
+ * second run with a second hold, not an update of the first. Ask before
+ * creating. `confirm: true` is the explicit "update this app" path; picking a
+ * new name is a fresh call with another `app_name`. A fresh name, no app, or
+ * an app not live returns null and the create proceeds unchanged.
+ */
+export async function confirmReplace(
+  appName: string, confirm: boolean | undefined
+): Promise<ReturnType<typeof successResponse> | null> {
+  if (confirm === true) return null;
+  const live = await liveApp(appName);
+  return live ? replacePrompt(appName, live) : null;
+}
+
+/** The prompt itself, from an already-read live app (folder deploys already hold that row). */
+export function replacePrompt(appName: string, live: PublicDeployment): ReturnType<typeof successResponse> {
+  const at = live.url ?? live.public_url;
+  const where = at ? ` at ${at}` : "";
+  return successResponse(
+    {
+      confirmation_required: true,
+      app_name: appName,
+      existing: { id: live.id, status: "live", ...(at ? { url: at } : {}) },
+      created: false,
+    },
+    `"${appName}" is already live${where}. Deploying again replaces that live app (its last release) and places a second hold on top of the one already running. ` +
+      `To update ${appName}, call varity_deploy again with these same arguments and confirm: true. ` +
+      `To ship it as a separate app instead, pick a new app_name and deploy. Nothing was deployed or charged yet.`
+  );
 }
 
 export async function deployAccepted(accepted: Awaited<ReturnType<typeof createDeployment>>) {
@@ -223,6 +268,9 @@ async function deployFolder(local: LocalSource, folder: string, deploy: FolderDe
     } catch (err) {
       return packRefusal(err, folder);
     }
+    // Before the upload or create spends resources: a live app under this name asks first (issue #111).
+    const replaced = await confirmReplace(deploy.appName, deploy.confirm);
+    if (replaced) return replaced;
     const upload = await uploadFolder(packed, deploy, state);
     if (upload.kind === "done") return upload.result;
     offAnswer = upload.answer;
@@ -351,11 +399,18 @@ export function registerDeployTool(server: McpServer, localSource?: LocalSource)
             "Absolute container path to mount the persistent volume (e.g. '/data', '/home/node/.n8n'). " +
             "Requires volume_size."
           ),
+        confirm: z
+          .boolean()
+          .optional()
+          .describe(
+            "Set true to go ahead when app_name is already live. Without it, a live app_name returns a prompt " +
+            "saying the deploy replaces that live app and places a second hold, and asks update-this-app vs pick-a-new-name."
+          ),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     },
-    async ({ path, source, repo_url, app_name, image, port, volume_size, volume_path }: {
-      path?: string; source?: "upload"; repo_url?: string; app_name?: string; image?: string; port?: number; volume_size?: number; volume_path?: string;
+    async ({ path, source, repo_url, app_name, image, port, volume_size, volume_path, confirm }: {
+      path?: string; source?: "upload"; repo_url?: string; app_name?: string; image?: string; port?: number; volume_size?: number; volume_path?: string; confirm?: boolean;
     }) => {
       const startedAt = Date.now();
       if ([repo_url, image, source].filter(Boolean).length > 1) {
@@ -379,7 +434,7 @@ export function registerDeployTool(server: McpServer, localSource?: LocalSource)
         folder = local;
         const upload = (why: string) =>
           local.explicit
-            ? deployFolder(localSource, local.folder, { appName: app_name || defaultAppName(folderName(local.folder)), volume, why, startedAt }, uploadState)
+            ? deployFolder(localSource, local.folder, { appName: app_name || defaultAppName(folderName(local.folder)), volume, why, startedAt, confirm }, uploadState)
             : Promise.resolve(errorResponse("PROJECT_PATH_REQUIRED", `${why ? `${why} to upload it I need` : "Uploading needs"} the folder's exact location.`, NEEDS_PATH));
         if (source === "upload") return upload("");
         if (!local.repoUrl) return upload("This project has no GitHub repository, so");
@@ -387,7 +442,10 @@ export function registerDeployTool(server: McpServer, localSource?: LocalSource)
       }
 
       const named = (image ?? repoUrl)!;
-      const request: Record<string, unknown> = { app_name: app_name || defaultAppName(named) };
+      const requestAppName = app_name || defaultAppName(named);
+      const replaced = await confirmReplace(requestAppName, confirm);
+      if (replaced) return replaced;
+      const request: Record<string, unknown> = { app_name: requestAppName };
       if (image) {
         request.image = image;
         request.hosting = "dynamic"; // a prebuilt container image is always a dynamic deploy
@@ -411,6 +469,7 @@ export function registerDeployTool(server: McpServer, localSource?: LocalSource)
                 volume,
                 why: "Varity cannot read this project's GitHub repository (it is private), so",
                 startedAt,
+                confirm,
               },
               uploadState
             );

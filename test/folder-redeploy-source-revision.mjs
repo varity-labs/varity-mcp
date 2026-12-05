@@ -126,7 +126,7 @@ async function deploy(routes, { clock, args = {} } = {}) {
   const { dir, cleanup } = project();
   const stub = stubGateway(routes, { clock });
   try {
-    const result = await client.callTool({ name: "varity_deploy", arguments: { path: dir, ...args } });
+    const result = await client.callTool({ name: "varity_deploy", arguments: { path: dir, confirm: true, ...args } });
     return { isError: Boolean(result.isError), out: JSON.parse(result.content[0].text), calls: stub.calls };
   } finally {
     stub.restore();

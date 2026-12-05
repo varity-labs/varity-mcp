@@ -155,7 +155,7 @@ test("a folder is saved as a private copy (utf-8 and base64, secrets kept local)
     const { isError, out, calls } = await deploy({ path: dir }, base);
     assert.equal(isError, false, JSON.stringify(out));
     // Upload is tried first; it answered off, so the hosted path ran.
-    assert.deepEqual(calls.map((c) => c.route), [SOURCES, "GET /api/deployments/my-site", HOSTED, CHANGES, CREATE, "GET /api/deployments/runs/" + RUN_ID]);
+    assert.deepEqual(calls.map((c) => c.route), ["GET /api/deployments/my-site", SOURCES, "GET /api/deployments/my-site", HOSTED, CHANGES, CREATE, "GET /api/deployments/runs/" + RUN_ID]);
     assert.deepEqual(of(calls, HOSTED)[0].body, { name: "my-site" });
     const [change] = of(calls, CHANGES);
     assert.deepEqual(change.body.repo, { owner: ORG, name: `${PREFIX}-my-site` });
