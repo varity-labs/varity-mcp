@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { successResponse, errorResponse } from "../utils/responses.js";
 import { execCLI } from "../utils/cli-bridge.js";
+import { stripAnsi } from "../utils/ansi.js";
 
 // Returns names of framework binaries that are listed in package.json but absent or broken in .bin/
 async function getMissingBinaries(cwd: string): Promise<string[]> {
@@ -92,7 +93,7 @@ export function registerInstallDepsTool(server: McpServer): void {
         }
         return errorResponse(
           "PIP_INSTALL_FAILED",
-          `pip install failed:\n${((py.stdout || "") + "\n" + (py.stderr || "")).slice(-2000)}`,
+          `pip install failed:\n${stripAnsi((py.stdout || "") + "\n" + (py.stderr || "")).slice(-2000)}`,
           "Ensure the Python version required by this project and pip are installed, then retry."
         );
       }
@@ -134,7 +135,7 @@ export function registerInstallDepsTool(server: McpServer): void {
         timeout: 300_000, // 5 minutes
       });
 
-      const output = result.stdout + "\n" + result.stderr;
+      const output = stripAnsi(result.stdout + "\n" + result.stderr);
       const addedMatch = output.match(/added (\d+) packages?/);
       const packageCount = addedMatch ? parseInt(addedMatch[1]!, 10) : 0;
       // Extract changed package names from npm output for transparency
