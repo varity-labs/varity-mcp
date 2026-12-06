@@ -94,3 +94,18 @@ test("#111: the confirmed call replaces the live app and sends the POST", async 
   assert.equal(out.success, true, JSON.stringify(out));
   assert.equal(calls.filter((call) => call === "POST /api/deployments").length, 1, calls.join(", "));
 });
+
+test("a deleted namesake permits one repo create without replacement consent", async () => {
+  const { out, calls } = await run(
+    { repo_url: "https://github.com/acme/app", app_name: "acme-app" },
+    {
+      "GET /api/deployments/acme-app": [200, {
+        deployment: { id: "d1", app_name: "acme-app", status: "deleted" },
+      }],
+      "POST /api/deployments": ACCEPTED,
+    },
+  );
+  assert.equal(out.success, true, JSON.stringify(out));
+  assert.equal(out.data.confirmation_required, undefined);
+  assert.equal(calls.filter((call) => call === "POST /api/deployments").length, 1);
+});
