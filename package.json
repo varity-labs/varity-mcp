@@ -1,12 +1,18 @@
 {
   "name": "@varity-labs/mcp",
-  "version": "2.3.22",
-  "description": "Varity's stdio MCP server for supported local AI coding clients.",
+  "version": "2.3.30",
+  "mcpName": "io.github.varity-labs/varity-mcp",
+  "description": "Deploy apps and AI agents to production from your AI editor, with the cost shown up front.",
   "type": "module",
   "bin": {
     "varity-mcp": "./dist/index.js"
   },
   "main": "./dist/index.js",
+  "exports": {
+    ".": "./dist/index.js",
+    "./server": "./dist/server.js",
+    "./package.json": "./package.json"
+  },
   "files": [
     "dist",
     "README.md",
@@ -29,7 +35,6 @@
     "deploy",
     "ai",
     "developer-tools",
-    "predictable-pricing",
     "copilot",
     "windsurf"
   ],
@@ -41,10 +46,11 @@
   "bugs": {
     "url": "https://github.com/varity-labs/varity-mcp/issues"
   },
-  "author": "Varity Labs <team@varity.so>",
-  "license": "MIT",
+  "author": "Varity Labs <support@varity.so>",
+  "license": "SEE LICENSE IN LICENSE",
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.26.0",
+    "@modelcontextprotocol/ext-apps": "1.7.5",
+    "@modelcontextprotocol/sdk": "^1.32.0",
     "@opentelemetry/api": "^1.9.1",
     "@opentelemetry/api-logs": "^0.221.0",
     "@opentelemetry/exporter-logs-otlp-http": "^0.221.0",
@@ -56,7 +62,7 @@
     "@opentelemetry/sdk-trace-base": "^2.10.0",
     "@opentelemetry/sdk-trace-node": "^2.10.0",
     "@sentry/node": "^10.71.0",
-    "zod": "^3.25.0"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
@@ -67,6 +73,6 @@
   },
   "overrides": {
     "hono": "^4.12.4",
-    "@hono/node-server": "^1.19.10"
+    "@hono/node-server": "^2.1.3"
   }
 }
