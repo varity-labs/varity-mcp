@@ -128,6 +128,26 @@ export function registerDevServerTool(server: McpServer): void {
           );
         }
 
+        // Proactive binary check: a missing or broken dev binary gets the same
+        // diagnosis as varity_install_deps instead of a vague START_FAILED.
+        let devBinary: string | null = null;
+        try {
+          const pkg = JSON.parse(await readFile(resolve(projectPath, "package.json"), "utf-8")) as { scripts?: Record<string, string> };
+          const cmd = pkg.scripts?.dev?.trim().split(/\s+/)[0];
+          if (cmd && !cmd.includes("/")) devBinary = cmd;
+        } catch { /* no readable package.json: proceed without the binary check */ }
+        if (devBinary) {
+          try {
+            await access(resolve(nodeModulesPath, ".bin", devBinary));
+          } catch {
+            return errorResponse(
+              "MISSING_DEPS",
+              `The dev server binary '${devBinary}' is missing or not accessible in node_modules/.bin. node_modules may be in a broken state.`,
+              "Call varity_install_deps to reinstall all dependencies, then start the dev server again."
+            );
+          }
+        }
+
         // Check if a server is already running for this path (in-memory or persisted)
         let existing = runningServers.get(projectPath);
         if (!existing) {
