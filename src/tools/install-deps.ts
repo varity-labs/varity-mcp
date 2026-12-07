@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { successResponse, errorResponse } from "../utils/responses.js";
 import { execCLI } from "../utils/cli-bridge.js";
+import { stripAnsi } from "../utils/ansi.js";
 
 // Returns names of framework binaries that are listed in package.json but absent or broken in .bin/
 async function getMissingBinaries(cwd: string): Promise<string[]> {
@@ -78,11 +79,21 @@ export function registerInstallDepsTool(server: McpServer): void {
       }
 
       // Python projects (FastAPI/Django/Flask) install via pip, not npm. Detect
-      // pyproject.toml / requirements.txt first and short-circuit to pip.
-      const hasPyproject = await access(resolve(cwd, "pyproject.toml")).then(() => true).catch(() => false);
-      const hasRequirements = await access(resolve(cwd, "requirements.txt")).then(() => true).catch(() => false);
-      if (hasPyproject || hasRequirements) {
-        const pipArgs = hasPyproject ? ["install", "-e", "."] : ["install", "-r", "requirements.txt"];
+      // the Python project file first and short-circuit to pip (pip3 when pip is
+      // missing or fails). A Pipfile project uses pipenv, which pip cannot read.
+      const pythonFiles = ["pyproject.toml", "requirements.txt", "setup.py", "setup.cfg", "Pipfile"];
+      let pythonFile: string | null = null;
+      for (const file of pythonFiles) {
+        if (await access(resolve(cwd, file)).then(() => true).catch(() => false)) { pythonFile = file; break; }
+      }
+      if (pythonFile === "Pipfile") {
+        return successResponse(
+          { installed: false, framework: "python", note: "Pipfile detected" },
+          "Python project detected (Pipfile). Run `pipenv install` to install dependencies."
+        );
+      }
+      if (pythonFile !== null) {
+        const pipArgs = pythonFile === "requirements.txt" ? ["install", "-r", "requirements.txt"] : ["install", "-e", "."];
         const py = await execCLI("pip", pipArgs, { cwd, timeout: 120_000 });
         if (py.exitCode === 0) {
           return successResponse(
@@ -90,9 +101,18 @@ export function registerInstallDepsTool(server: McpServer): void {
             "Python dependencies installed."
           );
         }
+        const py3 = await execCLI("pip3", pipArgs, { cwd, timeout: 120_000 });
+        if (py3.exitCode === 0) {
+          return successResponse(
+            { framework: "python", installer: "pip3" },
+            "Python dependencies installed using pip3."
+          );
+        }
         return errorResponse(
           "PIP_INSTALL_FAILED",
-          `pip install failed:\n${((py.stdout || "") + "\n" + (py.stderr || "")).slice(-2000)}`,
+          `pip and pip3 install both failed.\n` +
+            `pip output:\n${stripAnsi((py.stdout || "") + "\n" + (py.stderr || "")).slice(-1000)}\n` +
+            `pip3 output:\n${stripAnsi((py3.stdout || "") + "\n" + (py3.stderr || "")).slice(-1000)}`,
           "Ensure the Python version required by this project and pip are installed, then retry."
         );
       }
@@ -134,7 +154,7 @@ export function registerInstallDepsTool(server: McpServer): void {
         timeout: 300_000, // 5 minutes
       });
 
-      const output = result.stdout + "\n" + result.stderr;
+      const output = stripAnsi(result.stdout + "\n" + result.stderr);
       const addedMatch = output.match(/added (\d+) packages?/);
       const packageCount = addedMatch ? parseInt(addedMatch[1]!, 10) : 0;
       // Extract changed package names from npm output for transparency

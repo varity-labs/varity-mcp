@@ -1,8 +1,8 @@
 import { z } from "zod";
 import { spawn } from "node:child_process";
 import { createServer as createNetServer } from "node:net";
-import { access, readFile, writeFile, mkdir } from "node:fs/promises";
-import { resolve, join } from "node:path";
+import { access, readFile, writeFile, mkdir, stat, lstat } from "node:fs/promises";
+import { resolve, join, dirname } from "node:path";
 import { homedir } from "node:os";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { successResponse, errorResponse } from "../utils/responses.js";
@@ -71,6 +71,55 @@ function isProcessAlive(pid: number): boolean {
   }
 }
 
+/** Framework binaries the pre-check knows (the same set varity_install_deps checks). */
+const KNOWN_DEV_BINARIES = new Set(["next", "vite", "react-scripts", "tsc"]);
+
+/**
+ * The known framework binary the `dev` script starts when it is missing from
+ * node_modules/.bin, else null. Leading NAME=value assignments are skipped;
+ * any other first word (node, npm, npx, pnpm, yarn, bun, tsx, a path) is not
+ * pre-checked, so it never becomes MISSING_DEPS.
+ */
+export async function missingDevBinary(projectPath: string): Promise<string | null> {
+  let script: string | undefined;
+  try {
+    const pkg = JSON.parse(await readFile(resolve(projectPath, "package.json"), "utf-8")) as { scripts?: Record<string, string> };
+    script = pkg.scripts?.dev;
+  } catch {
+    return null; // no readable package.json: proceed without the binary check
+  }
+  const words = script?.trim().split(/\s+/) ?? [];
+  const cmd = words.find((word) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(word));
+  if (!cmd || !KNOWN_DEV_BINARIES.has(cmd)) return null;
+  // npm's run-script PATH lists every ancestor's node_modules/.bin, nearest first
+  // (workspaces hoist binaries to the root). The nearest .bin/<cmd> that exists is
+  // the one npm runs, so the walk stops there.
+  for (let dir = projectPath; ; dir = dirname(dir)) {
+    const bin = join(dir, "node_modules", ".bin", cmd);
+    if (await exists(bin)) {
+      // stat() follows symlinks; a broken link or a zero-byte file/target is an npm
+      // stub, not a binary (the same rule as getMissingBinaries in install-deps.ts).
+      const size = await stat(bin).then((s) => s.size, () => 0);
+      return size > 0 ? null : cmd;
+    }
+    if (dirname(dir) === dir) return cmd;
+  }
+}
+
+/** Whether a path exists as an entry, without following a final symlink. */
+async function exists(path: string): Promise<boolean> {
+  return lstat(path).then(() => true, () => false);
+}
+
+/** The nearest node_modules at or above the project, as npm resolves it; null when none. */
+async function nearestNodeModules(projectPath: string): Promise<string | null> {
+  for (let dir = projectPath; ; dir = dirname(dir)) {
+    const candidate = join(dir, "node_modules");
+    if (await exists(candidate)) return candidate;
+    if (dirname(dir) === dir) return null;
+  }
+}
+
 export function registerDevServerTool(server: McpServer): void {
   server.registerTool(
     "varity_dev_server",
@@ -116,15 +165,24 @@ export function registerDevServerTool(server: McpServer): void {
 
       if (action === "start") {
         // Pre-flight: check node_modules exists so we give a specific error
-        // instead of a cryptic "process exited immediately" message.
-        const nodeModulesPath = resolve(projectPath, "node_modules");
-        try {
-          await access(nodeModulesPath);
-        } catch {
+        // instead of a cryptic "process exited immediately" message. A workspace
+        // package may have none of its own, so the project or any ancestor counts.
+        if (!(await nearestNodeModules(projectPath))) {
           return errorResponse(
             "MISSING_DEPS",
-            "node_modules not found in the project directory.",
+            "node_modules not found in the project directory or any parent directory.",
             "Run varity_install_deps first to install dependencies, then start the dev server again."
+          );
+        }
+
+        // Proactive binary check: a missing or broken dev binary gets the same
+        // diagnosis as varity_install_deps instead of a vague START_FAILED.
+        const devBinary = await missingDevBinary(projectPath);
+        if (devBinary) {
+          return errorResponse(
+            "MISSING_DEPS",
+            `The dev server binary '${devBinary}' is missing or not accessible in node_modules/.bin. node_modules may be in a broken state.`,
+            "Call varity_install_deps to reinstall all dependencies, then start the dev server again."
           );
         }
 
