@@ -34,6 +34,25 @@ test("setup.py project installs with pip3 when pip fails", async () => {
   }
 });
 
+test("when pip3 also fails, the error quotes pip3's output", async () => {
+  const bin = mkdtempSync(join(tmpdir(), "pipbin-"));
+  const dir = mkdtempSync(join(tmpdir(), "pyproj-"));
+  const oldPath = process.env.PATH;
+  try {
+    writeFileSync(join(bin, "pip"), "#!/bin/sh\necho pip broken >&2\nexit 1\n");
+    writeFileSync(join(bin, "pip3"), "#!/bin/sh\necho pip3 needs python 3.12 >&2\nexit 1\n");
+    chmodSync(join(bin, "pip"), 0o755); chmodSync(join(bin, "pip3"), 0o755);
+    writeFileSync(join(dir, "requirements.txt"), "flask\n");
+    process.env.PATH = `${bin}:${oldPath}`;
+    const result = await (await handler())({ path: dir });
+    assert.match(text(result), /PIP_INSTALL_FAILED/);
+    assert.match(text(result), /pip3 needs python 3\.12/);
+  } finally {
+    process.env.PATH = oldPath;
+    rmSync(bin, { recursive: true, force: true }); rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("a Pipfile project is pointed at pipenv", async () => {
   const dir = mkdtempSync(join(tmpdir(), "pipenv-"));
   try {

@@ -110,7 +110,7 @@ export function registerInstallDepsTool(server: McpServer): void {
         }
         return errorResponse(
           "PIP_INSTALL_FAILED",
-          `pip install failed:\n${stripAnsi((py.stdout || "") + "\n" + (py.stderr || "")).slice(-2000)}`,
+          `pip and pip3 install both failed. pip3 output:\n${stripAnsi((py3.stdout || "") + "\n" + (py3.stderr || "")).slice(-2000)}`,
           "Ensure the Python version required by this project and pip are installed, then retry."
         );
       }
