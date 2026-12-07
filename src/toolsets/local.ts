@@ -23,7 +23,6 @@ import { projectEnvReader } from "../tools/env-file.js";
 import { registerDomainTools } from "../tools/domain.js";
 import { registerRedeployTool } from "../tools/redeploy.js";
 import { registerMachinesTools } from "../tools/machines.js";
-import { registerGpuContainerTools } from "../tools/gpu-containers.js";
 import { CHAT_ENABLED, registerChatTool } from "../tools/chat.js";
 
 /**
@@ -71,7 +70,6 @@ export function registerLocalToolset(server: McpServer): void {
   registerDomainTools(server);
   registerRedeployTool(server);
   registerMachinesTools(server);
-  registerGpuContainerTools(server);
   registerAgentTools(server, projectEnvReader(server));
   registerMigrateTool(server);
 }

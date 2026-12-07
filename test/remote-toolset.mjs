@@ -34,8 +34,6 @@ const LOCAL_30 = [
   "varity_list_templates", "varity_login", "varity_logout", "varity_machines_create", "varity_machines_delete", "varity_machines_list",
   "varity_migrate", "varity_open_browser", "varity_redeploy", "varity_search_docs", "varity_set_env",
   "varity_template_info", "varity_domain_add", "varity_domain_remove", "varity_domain_verify",
-  // GPU container journey (integrated from 9a428d0, fold a7fef79)
-  "varity_gpu_containers_create", "varity_gpu_containers_profiles", "varity_gpu_containers_quote",
 ].sort();
 
 // Distribution plan §2a, copied as literals: readOnly / destructive / idempotent / openWorld.
