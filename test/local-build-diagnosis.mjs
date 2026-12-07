@@ -7,6 +7,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readFileSync } from "node:fs";
 
+// dev-server keeps a registry under ~/.varitykit; a start in this file must not write the real one.
+process.env.HOME = mkdtempSync(join(tmpdir(), "devhome-"));
+
 test("a Bus error during the build is reported as running out of memory", () => {
   const source = readFileSync(new URL("../src/tools/build.ts", import.meta.url), "utf8");
   assert.match(source, /output\.includes\("Bus error"\)\s*\n\s*\? "The build ran out of memory/);
@@ -69,6 +72,43 @@ test("a framework binary hoisted to a workspace root's node_modules/.bin is foun
     mkdirSync(join(app, "node_modules"), { recursive: true });
     writeFileSync(join(app, "package.json"), JSON.stringify({ scripts: { dev: "next dev" } }));
     assert.equal(await missingDevBinary(app), null);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("varity_dev_server starts a workspace package that has no local node_modules", async () => {
+  const { registerDevServerTool } = await import("../dist/tools/dev-server.js");
+  let handler;
+  registerDevServerTool({ registerTool: (_name, _meta, fn) => { handler = fn; } });
+  const root = mkdtempSync(join(tmpdir(), "devbin-hoisted-"));
+  try {
+    // npm workspaces with everything hoisted: only the root has node_modules.
+    mkdirSync(join(root, "node_modules", ".bin"), { recursive: true });
+    writeFileSync(join(root, "node_modules", ".bin", "next"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    const app = join(root, "packages", "web");
+    mkdirSync(app, { recursive: true });
+    writeFileSync(join(app, "package.json"), JSON.stringify({ scripts: { dev: "next dev" } }));
+    const result = await handler({ action: "start", path: app, port: 38617 });
+    const text = result.content.map((c) => c.text).join("\n");
+    // The pre-checks pass; the stub then exits at once, so the start itself reports START_FAILED.
+    assert.doesNotMatch(text, /MISSING_DEPS/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a local zero-byte stub shadows a real root binary, as on npm's PATH", async () => {
+  const { missingDevBinary } = await import("../dist/tools/dev-server.js");
+  const root = mkdtempSync(join(tmpdir(), "devbin-shadow-"));
+  try {
+    mkdirSync(join(root, "node_modules", ".bin"), { recursive: true });
+    writeFileSync(join(root, "node_modules", ".bin", "next"), "#!/bin/sh\n");
+    const app = join(root, "packages", "web");
+    mkdirSync(join(app, "node_modules", ".bin"), { recursive: true });
+    writeFileSync(join(app, "node_modules", ".bin", "next"), "");
+    writeFileSync(join(app, "package.json"), JSON.stringify({ scripts: { dev: "next dev" } }));
+    assert.equal(await missingDevBinary(app), "next");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

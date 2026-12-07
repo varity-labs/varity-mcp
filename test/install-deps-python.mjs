@@ -3,9 +3,9 @@
 // Pipfile project is pointed at pipenv instead of running pip.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, rmSync, chmodSync } from "node:fs";
+import { mkdtempSync, writeFileSync, rmSync, chmodSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, dirname } from "node:path";
+import { join } from "node:path";
 
 async function handler() {
   const { registerInstallDepsTool } = await import("../dist/tools/install-deps.js");
@@ -60,9 +60,10 @@ test("when pip fails and pip3 is missing, pip's real error is quoted", async () 
   try {
     writeFileSync(join(bin, "pip"), "#!/bin/sh\necho 'ERROR: No matching distribution found for flask==99' >&2\nexit 1\n");
     chmodSync(join(bin, "pip"), 0o755);
+    symlinkSync(process.execPath, join(bin, "node"));
     writeFileSync(join(dir, "requirements.txt"), "flask==99\n");
-    // pip3 is absent: PATH holds only the fake pip plus the directory of node itself.
-    process.env.PATH = `${bin}:${dirname(process.execPath)}`;
+    // pip3 is absent: PATH is one temp dir holding only node and the fake pip, so no real pip runs.
+    process.env.PATH = bin;
     const result = await (await handler())({ path: dir });
     assert.match(text(result), /PIP_INSTALL_FAILED/);
     assert.match(text(result), /pip output:[\s\S]*No matching distribution found for flask==99/);

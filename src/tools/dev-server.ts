@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { spawn } from "node:child_process";
 import { createServer as createNetServer } from "node:net";
-import { access, readFile, writeFile, mkdir, stat } from "node:fs/promises";
+import { access, readFile, writeFile, mkdir, stat, lstat } from "node:fs/promises";
 import { resolve, join, dirname } from "node:path";
 import { homedir } from "node:os";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -91,15 +91,32 @@ export async function missingDevBinary(projectPath: string): Promise<string | nu
   const words = script?.trim().split(/\s+/) ?? [];
   const cmd = words.find((word) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(word));
   if (!cmd || !KNOWN_DEV_BINARIES.has(cmd)) return null;
-  // npm resolves .bin up the directory tree (workspaces hoist binaries to the root),
-  // so look in every ancestor's node_modules/.bin up to the filesystem root.
+  // npm's run-script PATH lists every ancestor's node_modules/.bin, nearest first
+  // (workspaces hoist binaries to the root). The nearest .bin/<cmd> that exists is
+  // the one npm runs, so the walk stops there.
   for (let dir = projectPath; ; dir = dirname(dir)) {
-    try {
-      // stat() follows symlinks; a zero-byte file or target is an npm stub, not a binary
-      // (the same rule as getMissingBinaries in install-deps.ts).
-      if ((await stat(join(dir, "node_modules", ".bin", cmd))).size > 0) return null;
-    } catch { /* not here: keep walking up */ }
+    const bin = join(dir, "node_modules", ".bin", cmd);
+    if (await exists(bin)) {
+      // stat() follows symlinks; a broken link or a zero-byte file/target is an npm
+      // stub, not a binary (the same rule as getMissingBinaries in install-deps.ts).
+      const size = await stat(bin).then((s) => s.size, () => 0);
+      return size > 0 ? null : cmd;
+    }
     if (dirname(dir) === dir) return cmd;
+  }
+}
+
+/** Whether a path exists as an entry, without following a final symlink. */
+async function exists(path: string): Promise<boolean> {
+  return lstat(path).then(() => true, () => false);
+}
+
+/** The nearest node_modules at or above the project, as npm resolves it; null when none. */
+async function nearestNodeModules(projectPath: string): Promise<string | null> {
+  for (let dir = projectPath; ; dir = dirname(dir)) {
+    const candidate = join(dir, "node_modules");
+    if (await exists(candidate)) return candidate;
+    if (dirname(dir) === dir) return null;
   }
 }
 
@@ -148,14 +165,12 @@ export function registerDevServerTool(server: McpServer): void {
 
       if (action === "start") {
         // Pre-flight: check node_modules exists so we give a specific error
-        // instead of a cryptic "process exited immediately" message.
-        const nodeModulesPath = resolve(projectPath, "node_modules");
-        try {
-          await access(nodeModulesPath);
-        } catch {
+        // instead of a cryptic "process exited immediately" message. A workspace
+        // package may have none of its own, so the project or any ancestor counts.
+        if (!(await nearestNodeModules(projectPath))) {
           return errorResponse(
             "MISSING_DEPS",
-            "node_modules not found in the project directory.",
+            "node_modules not found in the project directory or any parent directory.",
             "Run varity_install_deps first to install dependencies, then start the dev server again."
           );
         }
