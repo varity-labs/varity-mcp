@@ -404,7 +404,8 @@ export function registerDeployTool(server: McpServer, localSource?: LocalSource)
             "Set to true only after the user agrees to replace the app that already uses this app_name: " +
             "deploying to a live app name starts a new run on it and may temporarily hold additional balance until billing settles. " +
             "Without it, a deploy to a live app name returns confirmation_required and sends nothing."
-          ),        ...buildOverrideInputs,
+          ),
+        ...buildOverrideInputs,
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     },
