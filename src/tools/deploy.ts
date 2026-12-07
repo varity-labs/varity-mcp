@@ -41,6 +41,25 @@ import {
  * reads no file.
  */
 
+/**
+ * DORMANT build overrides (gate: dormant, needs-review-before-main), ported from
+ * e63f290 "forward runtime contract overrides". deploy-api accepts
+ * `dockerfile_path`/`docker_context_path` (deployment_operation_requests.py:175)
+ * but the public create interface does not forward them yet, so the inputs
+ * exist only when VARITY_MCP_BUILD_OVERRIDES=1 and only on repo deploys.
+ */
+export const BUILD_OVERRIDES = process.env["VARITY_MCP_BUILD_OVERRIDES"] === "1";
+const buildOverrideInputs: z.ZodRawShape = BUILD_OVERRIDES
+  ? {
+      dockerfile_path: z.string().optional().describe("Advanced build override: relative Dockerfile path for repo deploys."),
+      docker_context_path: z.string().optional().describe("Advanced build override: relative Docker build context path for repo deploys."),
+      services: z
+        .array(z.enum(["postgres", "redis", "ollama", "mongodb", "mysql", "minio"]))
+        .optional()
+        .describe("Auto-wired backend services to attach when inference is not enough."),
+    }
+  : {};
+
 /** A project folder, its `origin` remote, its walk and its packer; stdio only (`deploy-local-source.ts`). */
 export interface LocalSource {
   resolve(
@@ -385,12 +404,13 @@ export function registerDeployTool(server: McpServer, localSource?: LocalSource)
             "Set to true only after the user agrees to replace the app that already uses this app_name: " +
             "deploying to a live app name starts a new run on it and may temporarily hold additional balance until billing settles. " +
             "Without it, a deploy to a live app name returns confirmation_required and sends nothing."
-          ),
+          ),        ...buildOverrideInputs,
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     },
-    async ({ path, source, repo_url, app_name, image, port, volume_size, volume_path, confirm_replace }: {
+    async ({ path, source, repo_url, app_name, image, port, volume_size, volume_path, confirm_replace, dockerfile_path, docker_context_path, services }: {
       path?: string; source?: "upload"; repo_url?: string; app_name?: string; image?: string; port?: number; volume_size?: number; volume_path?: string; confirm_replace?: boolean;
+      dockerfile_path?: string; docker_context_path?: string; services?: string[];
     }) => {
       const startedAt = Date.now();
       if ([repo_url, image, source].filter(Boolean).length > 1) {
@@ -440,6 +460,11 @@ export function registerDeployTool(server: McpServer, localSource?: LocalSource)
         if (port) request.port = port;
       } else {
         request.repo_url = repoUrl;
+        if (BUILD_OVERRIDES) {
+          if (dockerfile_path) request.dockerfile_path = dockerfile_path;
+          if (docker_context_path) request.docker_context_path = docker_context_path;
+          if (services?.length) request.services = services;
+        }
       }
       Object.assign(request, volume);
 
