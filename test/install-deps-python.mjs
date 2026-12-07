@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync, rmSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, dirname } from "node:path";
 
 async function handler() {
   const { registerInstallDepsTool } = await import("../dist/tools/install-deps.js");
@@ -47,6 +47,26 @@ test("when pip3 also fails, the error quotes pip3's output", async () => {
     const result = await (await handler())({ path: dir });
     assert.match(text(result), /PIP_INSTALL_FAILED/);
     assert.match(text(result), /pip3 needs python 3\.12/);
+  } finally {
+    process.env.PATH = oldPath;
+    rmSync(bin, { recursive: true, force: true }); rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("when pip fails and pip3 is missing, pip's real error is quoted", async () => {
+  const bin = mkdtempSync(join(tmpdir(), "pipbin-"));
+  const dir = mkdtempSync(join(tmpdir(), "pyproj-"));
+  const oldPath = process.env.PATH;
+  try {
+    writeFileSync(join(bin, "pip"), "#!/bin/sh\necho 'ERROR: No matching distribution found for flask==99' >&2\nexit 1\n");
+    chmodSync(join(bin, "pip"), 0o755);
+    writeFileSync(join(dir, "requirements.txt"), "flask==99\n");
+    // pip3 is absent: PATH holds only the fake pip plus the directory of node itself.
+    process.env.PATH = `${bin}:${dirname(process.execPath)}`;
+    const result = await (await handler())({ path: dir });
+    assert.match(text(result), /PIP_INSTALL_FAILED/);
+    assert.match(text(result), /pip output:[\s\S]*No matching distribution found for flask==99/);
+    assert.match(text(result), /pip3 output:/);
   } finally {
     process.env.PATH = oldPath;
     rmSync(bin, { recursive: true, force: true }); rmSync(dir, { recursive: true, force: true });

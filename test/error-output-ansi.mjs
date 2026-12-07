@@ -12,7 +12,7 @@ test("tools that quote local CLI output strip ANSI escapes first", () => {
     assert.match(source, /import \{ stripAnsi \} from "\.\.\/utils\/ansi\.js";/, `${file} imports the shared stripAnsi`);
   }
   assert.match(read("src/tools/build.ts"), /const output = stripAnsi\(result\.stdout/);
-  assert.match(read("src/tools/install-deps.ts"), /pip3 output:\\n\$\{stripAnsi\(/);
+  assert.match(read("src/tools/install-deps.ts"), /pip output:\\n\$\{stripAnsi\([^\n]*\.slice\(-1000\)\}[\s\S]*pip3 output:\\n\$\{stripAnsi\([^\n]*\.slice\(-1000\)\}/);
   assert.match(read("src/tools/open-browser.ts"), /const reason = stripAnsi\(/);
 });
 
