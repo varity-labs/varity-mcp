@@ -1,8 +1,8 @@
 import { z } from "zod";
 import { spawn } from "node:child_process";
 import { createServer as createNetServer } from "node:net";
-import { access, readFile, writeFile, mkdir } from "node:fs/promises";
-import { resolve, join } from "node:path";
+import { access, readFile, writeFile, mkdir, stat } from "node:fs/promises";
+import { resolve, join, dirname } from "node:path";
 import { homedir } from "node:os";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { successResponse, errorResponse } from "../utils/responses.js";
@@ -91,11 +91,15 @@ export async function missingDevBinary(projectPath: string): Promise<string | nu
   const words = script?.trim().split(/\s+/) ?? [];
   const cmd = words.find((word) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(word));
   if (!cmd || !KNOWN_DEV_BINARIES.has(cmd)) return null;
-  try {
-    await access(resolve(projectPath, "node_modules", ".bin", cmd));
-    return null;
-  } catch {
-    return cmd;
+  // npm resolves .bin up the directory tree (workspaces hoist binaries to the root),
+  // so look in every ancestor's node_modules/.bin up to the filesystem root.
+  for (let dir = projectPath; ; dir = dirname(dir)) {
+    try {
+      // stat() follows symlinks; a zero-byte file or target is an npm stub, not a binary
+      // (the same rule as getMissingBinaries in install-deps.ts).
+      if ((await stat(join(dir, "node_modules", ".bin", cmd))).size > 0) return null;
+    } catch { /* not here: keep walking up */ }
+    if (dirname(dir) === dir) return cmd;
   }
 }
 

@@ -59,6 +59,34 @@ test("an env-prefixed script checks the framework binary after the assignments",
   assert.equal(await devBinaryFor("NODE_OPTIONS=--max-old-space-size=4096 next dev"), "next");
 });
 
+test("a framework binary hoisted to a workspace root's node_modules/.bin is found", async () => {
+  const { missingDevBinary } = await import("../dist/tools/dev-server.js");
+  const root = mkdtempSync(join(tmpdir(), "devbin-ws-"));
+  try {
+    mkdirSync(join(root, "node_modules", ".bin"), { recursive: true });
+    writeFileSync(join(root, "node_modules", ".bin", "next"), "#!/bin/sh\n");
+    const app = join(root, "packages", "web");
+    mkdirSync(join(app, "node_modules"), { recursive: true });
+    writeFileSync(join(app, "package.json"), JSON.stringify({ scripts: { dev: "next dev" } }));
+    assert.equal(await missingDevBinary(app), null);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a zero-byte stub in node_modules/.bin counts as missing", async () => {
+  const { missingDevBinary } = await import("../dist/tools/dev-server.js");
+  const dir = mkdtempSync(join(tmpdir(), "devbin-stub-"));
+  try {
+    mkdirSync(join(dir, "node_modules", ".bin"), { recursive: true });
+    writeFileSync(join(dir, "node_modules", ".bin", "vite"), "");
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ scripts: { dev: "vite" } }));
+    assert.equal(await missingDevBinary(dir), "vite");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("a known framework binary that is missing is reported", async () => {
   assert.equal(await devBinaryFor("vite --host"), "vite");
   assert.equal(await devBinaryFor("vite --host", ["vite"]), null);
