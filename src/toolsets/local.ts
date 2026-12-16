@@ -23,6 +23,7 @@ import { projectEnvReader } from "../tools/env-file.js";
 import { registerDomainTools } from "../tools/domain.js";
 import { registerRedeployTool } from "../tools/redeploy.js";
 import { registerMachinesTools } from "../tools/machines.js";
+import { CHAT_ENABLED, registerChatTool } from "../tools/chat.js";
 
 /**
  * The stdio toolset: the complete local surface for a coding client on the
@@ -57,6 +58,7 @@ export function registerLocalToolset(server: McpServer): void {
   registerBuildTool(server);
   registerOpenBrowserTool(server);
   registerDevServerTool(server);
+  if (CHAT_ENABLED) registerChatTool(server); // dormant: see tools/chat.ts
 
   // ── Deployment and project tools (stdio only) ──
   registerCreateRepoTool(server);
