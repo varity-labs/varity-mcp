@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { successResponse, errorResponse } from "../utils/responses.js";
 import { execCLI } from "../utils/cli-bridge.js";
+import { stripAnsi } from "../utils/ansi.js";
 
 /** Check if a directory exists. */
 async function dirExists(dir: string): Promise<boolean> {
@@ -208,7 +209,7 @@ export function registerBuildTool(server: McpServer): void {
         env: { ...process.env, NODE_OPTIONS: "--max-old-space-size=4096" },
       });
 
-      const output = result.stdout + "\n" + result.stderr;
+      const output = stripAnsi(result.stdout + "\n" + result.stderr);
       const errors = parseBuildErrors(output);
 
       if (result.exitCode === 0) {
@@ -278,7 +279,7 @@ export function registerBuildTool(server: McpServer): void {
           ? "A file permission error occurred, the Next.js binary may not be executable. Fix by running: rm -rf node_modules && npm install, then try building again."
           : output.includes("ENOSPC") || output.includes("no space left")
           ? "The build failed because the disk is full. Free up disk space (run `df -h` to check) and try again."
-          : output.includes("Killed") || output.includes("out of memory") || output.includes("heap out of memory")
+          : output.includes("Killed") || output.includes("out of memory") || output.includes("heap out of memory") || output.includes("Bus error")
           ? "The build ran out of memory. Close other applications to free RAM, then try again."
           : "Fix the errors above and try building again.";
 

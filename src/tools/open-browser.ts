@@ -2,6 +2,7 @@ import { z } from "zod";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { successResponse, errorResponse } from "../utils/responses.js";
 import { execCLI } from "../utils/cli-bridge.js";
+import { stripAnsi } from "../utils/ansi.js";
 
 export function registerOpenBrowserTool(server: McpServer): void {
   server.registerTool(
@@ -48,7 +49,7 @@ export function registerOpenBrowserTool(server: McpServer): void {
         );
       }
 
-      const reason = (result.stderr || result.stdout || "").trim() || "Browser launcher exited with a non-zero status.";
+      const reason = stripAnsi(result.stderr || result.stdout || "").trim() || "Browser launcher exited with a non-zero status.";
       return errorResponse(
         "BROWSER_OPEN_FAILED",
         `Could not open browser automatically. Reason: ${reason.slice(0, 200)}`,
