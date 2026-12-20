@@ -74,16 +74,16 @@ test("create-repo refuses an already-tracked .env file before commit or push", a
     git(sandbox, ["init", "--bare", remotePath]);
 
     await mkdir(path.join(projectPath, "dist"));
-    await writeFile(path.join(projectPath, "dist", ".env.production"), "SECRET_CANARY=initial\n");
-    git(projectPath, ["add", "-f", "--", "dist/.env.production"]);
+    await writeFile(path.join(projectPath, "dist", ".env.example"), "INITIAL_SETTING\n");
+    git(projectPath, ["add", "-f", "--", "dist/.env.example"]);
     git(projectPath, ["commit", "-m", "tracked secret fixture"]);
-    await writeFile(path.join(projectPath, "dist", ".env.production"), "SECRET_CANARY=changed\n");
+    await writeFile(path.join(projectPath, "dist", ".env.example"), "CHANGED_SETTING\n");
     await writeFile(path.join(projectPath, "app.txt"), "safe\n");
     const statusBefore = git(projectPath, ["status", "--short"]);
 
     assert.throws(
       () => pushLocalProject(projectPath, remotePath, "push-token-canary"),
-      /Refusing to push credential-bearing paths: dist\/\.env\.production/
+      /Refusing to push credential-bearing paths: dist\/\.env\.example/
     );
     assert.equal(git(projectPath, ["rev-list", "--count", "HEAD"]).trim(), "1");
     assert.equal(git(projectPath, ["status", "--short"]), statusBefore);
@@ -313,19 +313,19 @@ test("create-repo pushes a reviewed snapshot without caller history", async () =
     await mkdir(projectPath);
     git(projectPath, ["init"]);
     configureIdentity(projectPath);
-    await writeFile(path.join(projectPath, ".env.deleted"), "SECRET_CANARY=historical\n");
-    git(projectPath, ["add", "--", ".env.deleted"]);
+    await writeFile(path.join(projectPath, ".env.example"), "HISTORICAL_SETTING\n");
+    git(projectPath, ["add", "--", ".env.example"]);
     git(projectPath, ["commit", "-m", "historical secret fixture"]);
-    await rm(path.join(projectPath, ".env.deleted"));
+    await rm(path.join(projectPath, ".env.example"));
     await writeFile(path.join(projectPath, "app.txt"), "safe\n");
-    git(projectPath, ["add", "--", ".env.deleted", "app.txt"]);
+    git(projectPath, ["add", "--", ".env.example", "app.txt"]);
     git(projectPath, ["commit", "-m", "remove historical secret"]);
     git(sandbox, ["init", "--bare", remotePath]);
 
     pushLocalProject(projectPath, remotePath, "push-token-canary");
 
     assert.equal(git(sandbox, ["--git-dir", remotePath, "rev-list", "--count", "main"]).trim(), "1");
-    assert.doesNotMatch(git(sandbox, ["--git-dir", remotePath, "rev-list", "--objects", "--all"]), /\.env\.deleted/);
+    assert.doesNotMatch(git(sandbox, ["--git-dir", remotePath, "rev-list", "--objects", "--all"]), /\.env\.example/);
     assert.equal(git(projectPath, ["rev-list", "--count", "HEAD"]).trim(), "2");
   } finally {
     await rm(sandbox, { recursive: true, force: true });
