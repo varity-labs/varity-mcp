@@ -1,10 +1,10 @@
-import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { registerAppTool } from "@modelcontextprotocol/ext-apps/server";
 import { DEPLOYMENT_CARD_URI } from "../apps/deployment-card.js";
 import { errorResponse, successResponse } from "../utils/responses.js";
 import { getDeployment, VarityPublicApiError } from "../utils/public-api.js";
 import { latestRunFailure, normalizeDeployment, readRun } from "./deploy-status.js";
+import { deploymentRef } from "../utils/deployment-ref.js";
 
 /**
  * `varity_show_deployment`: the hosted render tool (design d1-hosted §2f). One
@@ -23,9 +23,7 @@ export function registerShowDeploymentTool(server: McpServer): void {
         "Show a deployment as a card with its monthly price, status steps and live URL. " +
         "Call it after varity_deploy or varity_deploy_template with the returned id, or for any deployment the user asks to see.",
       inputSchema: {
-        deployment_id: z
-          .string()
-          .regex(/^[a-zA-Z0-9_-]+$/, "Invalid deployment ID format")
+        deployment_id: deploymentRef()
           .describe("The deployment id varity_deploy returned, or the app's name."),
       },
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },

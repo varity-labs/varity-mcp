@@ -3,6 +3,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { successResponse, errorResponse } from "../utils/responses.js";
 import { getDeploymentLogs, VarityPublicApiError } from "../utils/public-api.js";
 import { stripAnsi } from "../utils/ansi.js";
+import { deploymentRef } from "../utils/deployment-ref.js";
 
 export function registerDeployLogsTool(server: McpServer): void {
   server.registerTool(
@@ -14,14 +15,10 @@ export function registerDeployLogsTool(server: McpServer): void {
         "Use this when a developer asks for logs from a live app. " +
         "If a deploy failed while building, call varity_deploy_status with the deployment: it returns the build error lines.",
       inputSchema: {
-        deployment: z
-          .string()
-          .regex(/^[a-zA-Z0-9_-]+$/, "Invalid deployment id or app name")
+        deployment: deploymentRef()
           .optional()
           .describe("The deployment id or app name to get logs for"),
-        deployment_id: z
-          .string()
-          .regex(/^[a-zA-Z0-9_-]+$/, "Invalid deployment id or app name")
+        deployment_id: deploymentRef()
           .optional()
           .describe("Same as deployment (the name varity_deploy_status uses); pass either one."),
         limit: z

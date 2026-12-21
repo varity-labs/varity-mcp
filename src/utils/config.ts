@@ -48,14 +48,6 @@ export async function getApiKey(): Promise<string | null> {
   return (await resolveDeployKey())?.key ?? null;
 }
 
-/**
- * Check if user is authenticated (has API key or beta key).
- */
-export async function isAuthenticated(): Promise<boolean> {
-  const key = await getApiKey();
-  return key !== null;
-}
-
 // The endpoint table lives in an fs-free module so the remote toolset can
 // import it; stdio callers keep importing it from here.
 export { INFRASTRUCTURE } from "./endpoints.js";
