@@ -9,6 +9,7 @@ import {
   type CustomDomainAnswer,
   type CustomDomainClaim,
 } from "../utils/public-api.js";
+import { deploymentRef } from "../utils/deployment-ref.js";
 
 /**
  * Custom domains over the gateway's owner-scoped `PUT|DELETE
@@ -78,9 +79,7 @@ function failure(err: unknown) {
   return errorResponse("custom_domain_unavailable", "The custom domain request failed.", "Retry in a moment.");
 }
 
-const deploymentInput = z
-  .string()
-  .regex(/^[a-zA-Z0-9_-]+$/, "Invalid deployment id or app name")
+const deploymentInput = deploymentRef()
   .describe("The deployment id or app name.");
 
 export function registerDomainTools(server: McpServer): void {

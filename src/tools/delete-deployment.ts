@@ -1,4 +1,3 @@
-import { z } from "zod";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { successResponse, errorResponse } from "../utils/responses.js";
 import {
@@ -13,6 +12,7 @@ import {
 } from "../utils/public-api.js";
 import { lifecycleAcceptance } from "../utils/lifecycle-acceptance.js";
 import { INFRASTRUCTURE } from "../utils/endpoints.js";
+import { deploymentRef } from "../utils/deployment-ref.js";
 
 /**
  * `varity_delete_deployment` → `DELETE /api/deployments/:deployment` through
@@ -149,9 +149,7 @@ export function registerDeleteDeploymentTool(server: McpServer): void {
         "If Varity saved a private copy of a folder for this app, that copy is deleted too. " +
         `Use varity_deploy_status or list deployments at ${INFRASTRUCTURE.DASHBOARD} to confirm the deployment first if the developer is unsure.`,
       inputSchema: {
-        deployment: z
-          .string()
-          .regex(/^[a-zA-Z0-9_-]+$/, "Invalid deployment id or app name")
+        deployment: deploymentRef()
           .describe(
             "The deployment id or app name (the slug in https://varity.app/<name>/), " +
               "including a deployment that failed before it got a URL. Example: 'worker-bot'."

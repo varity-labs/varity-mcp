@@ -5,6 +5,7 @@ import { getDeployment, updateDeploymentEnv, VarityPublicApiError } from "../uti
 import { INFRASTRUCTURE } from "../utils/endpoints.js";
 import { withoutValues } from "../utils/redact.js";
 import { ENV_KEY, projectEnvReader, type ProjectEnvReader } from "./env-file.js";
+import { deploymentRef } from "../utils/deployment-ref.js";
 
 /** Said before and after every env change: it restarts the app (V9-1/V9-3). */
 export const RESTART_NOTE =
@@ -119,9 +120,7 @@ export function registerSetEnvTool(server: McpServer): void {
         "The user is asked to confirm the names, the restart and the possible additional hold before anything is sent. " +
         "Call it once; do not repeat it on a timeout (check varity_deploy_status instead).",
       inputSchema: {
-        deployment: z
-          .string()
-          .regex(/^[a-zA-Z0-9_-]+$/, "Invalid deployment id or app name")
+        deployment: deploymentRef()
           .describe("The deployment id or app name to change."),
         path: z
           .string()

@@ -1,9 +1,9 @@
-import { z } from "zod";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { successResponse, errorResponse } from "../utils/responses.js";
 import { redeploy, VarityPublicApiError } from "../utils/public-api.js";
 import { lifecycleAcceptance } from "../utils/lifecycle-acceptance.js";
 import { INFRASTRUCTURE } from "../utils/endpoints.js";
+import { deploymentRef } from "../utils/deployment-ref.js";
 
 /** `varity_redeploy` → `POST /api/deployments/:name/redeploy` through the one public-API client. */
 export async function redeployAccepted(
@@ -33,9 +33,7 @@ export function registerRedeployTool(server: McpServer): void {
         "call varity_deploy again with the same app_name. Configure secrets through an approved secret-safe interface. " +
         "To create a NEW deployment instead, use varity_deploy.",
       inputSchema: {
-        name: z
-          .string()
-          .regex(/^[a-zA-Z0-9_-]+$/, "Invalid app name")
+        name: deploymentRef()
           .describe(
             "The subdomain / app name of the existing deployment to redeploy, the slug in https://varity.app/<name>/. Example: 'my-api'."
           ),

@@ -13,6 +13,7 @@ import {
 } from "../utils/public-api.js";
 import { redactPublicText } from "../utils/redact.js";
 import { usd } from "../utils/money.js";
+import { deploymentRef } from "../utils/deployment-ref.js";
 
 interface DeploymentRecord {
   /** The canonical id: the durable operation id `varity_deploy` returned, stable for the whole life. */
@@ -325,9 +326,7 @@ export function registerDeployStatusTool(server: McpServer, options: { probe: bo
         "so far while deploying, how long it took once live, and, when a build failed, the last lines of the build error " +
         "(build_error.lines) so the cause can be fixed in the code.",
       inputSchema: {
-        deployment_id: z
-          .string()
-          .regex(/^[a-zA-Z0-9_-]+$/, "Invalid deployment ID format")
+        deployment_id: deploymentRef()
           .optional()
           .describe(
             "Specific deployment ID to check (optional, omit to list recent)"
