@@ -257,8 +257,9 @@ npm test
 git diff --check
 ```
 
-On Node 22, `build-test` runs the full build and `npm test`, which includes
-`test/runtime-version.mjs`. On Node 24, `runtime-node-24` builds the package and
+CI runs only on pull requests. The required Node 22 job, `build-test`, runs
+the full build and `npm test`, which includes `test/runtime-version.mjs`.
+The advisory Node 24 job, `runtime-node-24`, builds the package and
 runs only that test against the stdio entrypoint. Both jobs install the exact
 reviewed lock with npm audits disabled, even when the environment enables
 audits. The runtime test verifies the MCP
