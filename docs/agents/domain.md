@@ -3,7 +3,7 @@
 This package serves stdio and exports the `createVarityServer` factory; the gateway owns the hosted HTTP transport and OAuth mount (`AGENTS.md`).
 
 Use the existing `ARCHITECTURE.md` ownership map and the code routes below.
-Cross-repository decisions: `engineering:architecture/DECISIONS.md`; topology: `engineering:architecture/likec4/`. Resolve repository IDs through `engineering:repos.yaml`.
+Cross-repository decisions: `engineering:docs/adr/`; topology: `engineering:architecture/likec4/`. Resolve repository IDs through `engineering:repos.yaml`.
 
 - `src/index.ts`: stdio entrypoint.
 - `src/server.ts`: `createVarityServer` tool/resource/prompt composition.
