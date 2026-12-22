@@ -51,11 +51,13 @@ export function registerDeployLogsTool(server: McpServer): void {
         // older gateway did not report it) are both not-complete: unobserved
         // is never success (evidence p2-cli-mcp D8).
         const complete = data.complete === true;
-        // A failed deployment's saved output is final: reading it again returns the same lines.
-        const saved = data.source === "runtime_snapshot";
+        // What a failed deployment saved is final: reading it again returns the same lines.
+        const saved = data.source === "build" ? "the saved build error"
+          : data.source === "runtime_snapshot" ? "saved when the app stopped"
+          : null;
         const shown = `Showing ${logLines.length} log line(s) for deployment ${deployment}`;
         const summary = saved
-          ? `${shown}, saved when the app stopped. `
+          ? `${shown}, ${saved}. `
             + (data.log_scope === "latest_restart" ? "They cover only its latest restart. " : "")
             + (complete ? "" : "Some output could not be saved. ")
             + "Nothing more will be added, so do not retry."

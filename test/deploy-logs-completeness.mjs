@@ -118,3 +118,22 @@ test("a failed app's saved output is reported as final, never as a window to ret
     restore();
   }
 });
+
+test("a failed build's saved error is reported as final, even when partial", async () => {
+  const { registerDeployLogsTool } = await import("../dist/tools/deploy-logs.js");
+  let handler;
+  registerDeployLogsTool({ registerTool: (_name, _config, fn) => { handler = fn; } });
+  // The gateway sends no `retryable` on a build error (public-api.ts buildLogBody).
+  const restore = mockFetch({
+    lines: ["error TS2304: Cannot find name 'foo'"], count: 1, complete: false,
+    source: "build", stage: "build", warning_code: "logs_incomplete",
+  });
+  try {
+    const result = JSON.parse((await handler({ deployment: "my-app", limit: 10 })).content[0].text);
+    assert.equal(result.data.saved_output, true);
+    assert.match(result.message, /the saved build error.*do not retry/);
+    assert.doesNotMatch(result.message, /retry shortly/);
+  } finally {
+    restore();
+  }
+});
