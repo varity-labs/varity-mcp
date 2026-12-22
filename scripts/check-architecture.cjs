@@ -73,7 +73,6 @@ function read(relativePath) {
 
 const agents = read("AGENTS.md");
 const architecture = read("ARCHITECTURE.md");
-const template = read(".github/PULL_REQUEST_TEMPLATE.md");
 
 for (const heading of [
   "## Ownership",
@@ -90,9 +89,6 @@ for (const heading of [
 
 if (!agents.includes("[ARCHITECTURE.md](ARCHITECTURE.md)")) {
   fail("AGENTS.md must link to ARCHITECTURE.md");
-}
-if (!template.includes("Architecture impact:")) {
-  fail("pull request template must include the architecture-impact declaration");
 }
 
 for (const relativePath of ["AGENTS.md", "ARCHITECTURE.md"]) {

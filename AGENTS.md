@@ -26,8 +26,8 @@ dormant SDK/UI-kit/App Store/blockchain code.
 - `package.json` and `server.json` versions stay equal (`test/server-json.mjs`). No workflow
   publishes the package yet: the lead publishes from the merged main commit following
   [ARCHITECTURE.md](ARCHITECTURE.md#verification) (plain `npm publish`, never `--ignore-scripts`).
-- Update `ARCHITECTURE.md` when ownership, an adapter interface, auth, state, transport or
-  failure semantics change; complete the PR's `Architecture impact` declaration.
+- Update `ARCHITECTURE.md` in the same PR when ownership, an adapter interface, auth, state,
+  transport or failure semantics change.
 
 ## Checks (CI runs these)
 
