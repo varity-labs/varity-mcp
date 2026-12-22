@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { createServer as createNetServer } from "node:net";
 import { access, readFile, writeFile, mkdir, stat, lstat } from "node:fs/promises";
 import { resolve, join, dirname } from "node:path";
@@ -69,6 +69,16 @@ function isProcessAlive(pid: number): boolean {
   } catch {
     return false;
   }
+}
+
+/** True when the child ends within `ms`, false when it is still running then. */
+function exitedWithin(child: ChildProcess, ms: number): Promise<boolean> {
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve(true);
+  return new Promise((done) => {
+    const onExit = () => { clearTimeout(timer); done(true); };
+    const timer = setTimeout(() => { child.off("exit", onExit); done(false); }, ms);
+    child.once("exit", onExit);
+  });
 }
 
 /** Framework binaries the pre-check knows (the same set varity_install_deps checks). */
@@ -252,10 +262,10 @@ export function registerDevServerTool(server: McpServer): void {
         persisted[projectPath] = { pid, port: selectedPort, path: projectPath, startedAt: new Date().toISOString() };
         await savePersistedServers(persisted).catch(() => {});
 
-        // Wait 3 seconds for the server to spin up, then verify it's alive
-        await new Promise((r) => setTimeout(r, 3000));
+        // Give the server 3 seconds to spin up; a process that exits sooner is reported at once.
+        const exited = await exitedWithin(child, 3000);
 
-        if (isProcessAlive(pid)) {
+        if (!exited && isProcessAlive(pid)) {
           const portChanged = selectedPort !== port;
           const freePortTip =
             `To reclaim port ${port}: call varity_dev_server({ action: "stop" }) to stop the current server, ` +
