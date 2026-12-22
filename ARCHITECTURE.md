@@ -213,12 +213,16 @@ or release state.
   `varity_deploy_template`, `varity_deploy_agent` and
   `varity_machines_create`, before the first create or upload request. A client
   that supports form elicitation always asks the user the served price, when
-  billing starts and what is held, also when the call carries `confirm: true`;
-  a question left unanswered sends nothing. Any other client gets
+  billing starts and what is held, also when the call carries `confirm: true`.
+  The user has 240 s, which the deadlines of a folder deploy do not count. A
+  question that is cancelled, fails or runs out of time sends nothing and
+  answers `QUESTION_NOT_ANSWERED` (also from `varity_set_env`), which names a
+  normal session or the dashboard as the way on. Any other client gets
   `confirmation_required` with that text and sends nothing until
   `confirm: true`, which only replaces the question there. A call may carry the
-  agreed price (`agreed_monthly_max_usd`, `agreed_hourly_usd`): a higher price
-  now is asked about again. Without a served price nothing is sent.
+  agreed price (`agreed_monthly_max_usd`, `agreed_hourly_usd`, and for
+  `varity_deploy` the smallest plan's `agreed_smallest_plan_usd`): a higher
+  price now is asked about again. Without a served price nothing is sent.
 - The price comes from the API each time. A new app reads `GET /api/pricing`
   (`src/tools/deploy-price.ts`: smallest and largest plan with the asked
   storage, and the account's static-site price for code; `deployConsent` runs

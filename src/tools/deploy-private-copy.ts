@@ -82,7 +82,7 @@ export interface FolderDeploy {
   volume: Record<string, unknown>;
   /** The lead-in sentence ("This project has no GitHub repository, so"), or "". */
   why: string;
-  /** `Date.now()` when the tool call began; every deadline counts from it. */
+  /** `Date.now()` when the tool call began, plus the time the user took to answer; every deadline counts from it. */
   startedAt: number;
   /** The price and replacement consent: runs after the folder is read (and packed) and before anything is sent. */
   consent?: () => Promise<ToolResult | null>;

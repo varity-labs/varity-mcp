@@ -291,6 +291,13 @@ test("the user confirms key names and the app before anything is sent", async ()
   assert.deepEqual(declined.asked, [`Set API_KEY, OTHER on shop? ${RESTART}`]);
   assertNoValues(declined);
 
+  const cancelled = await run("varity_set_env", { ...args, confirm: true }, routes, { elicit: { action: "cancel" } });
+  assert.equal(cancelled.out.error.code, "QUESTION_NOT_ANSWERED", "a client cancels by itself when nobody is there: that is not a refusal");
+  assert.match(cancelled.out.error.suggestion, /confirm: true does not replace the question .* normal session, or in the Varity dashboard at https:\/\/developer\.store\.varity\.so\/dashboard\.$/);
+  assert.doesNotMatch(cancelled.raw, /call this tool again with the same arguments/);
+  assert.equal(cancelled.calls.filter((call) => call.method !== "GET").length, 0);
+  assertNoValues(cancelled);
+
   const accepted = await run("varity_set_env", args, routes, { elicit: { action: "accept", content: { confirm: true } } });
   assert.equal(accepted.out.success, true);
   assert.equal(accepted.calls.filter((call) => call.method === "PATCH").length, 1);

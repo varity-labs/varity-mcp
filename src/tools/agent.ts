@@ -184,7 +184,7 @@ async function deployTemplate(
   const settings = envFromFile ? ` with ${requiredEnv.join(", ")} from your ${envSource!.envFile ?? ".env"} file` : "";
   const ask = () => askBeforePaying(server, {
     tool, confirm, yes: "Yes, deploy it and start billing",
-    price: { amount: monthlyUsd, agreed, argument: "agreed_monthly_max_usd" },
+    prices: [{ amount: monthlyUsd, agreed, argument: "agreed_monthly_max_usd" }],
     question: `Deploy ${label}${name ? ` as ${name}` : ""}${settings}? ${terms}`,
     data: { template: template.id, name: name ?? null, price: { monthly_max_usd: monthlyUsd }, ...(envFromFile ? { keys: requiredEnv } : {}) },
   });

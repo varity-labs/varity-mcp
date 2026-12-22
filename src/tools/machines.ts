@@ -116,7 +116,7 @@ async function agreeToQuote(server: McpServer, input: MachineCreateInput, quote:
   if (!hourly || !held) return noPrice("machine", "varity_machines_create");
   return askBeforePaying(server, {
     tool: "varity_machines_create", question: machineQuestion(input, quote, hourly, held), yes: "Yes, create it and start billing",
-    confirm: input.confirm, price: { amount: hourly, agreed: input.agreed_hourly_usd, argument: "agreed_hourly_usd" },
+    confirm: input.confirm, prices: [{ amount: hourly, agreed: input.agreed_hourly_usd, argument: "agreed_hourly_usd" }],
     data: { name: input.name, quote: shownQuote(quote) },
   });
 }

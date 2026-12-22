@@ -55,14 +55,15 @@ const PAID_CREATES = [
 ];
 const REPO = { repo_url: "https://github.com/acme/app", app_name: "acme-app" };
 
-const UNANSWERED = {};
-/** `answer`: how the client's dialog replies; without it the client has no dialog. */
+const DASHBOARD = "https://developer.store.varity.so/dashboard";
+const YES = { action: "accept", content: { confirm: true } };
+/** `answer`: how the client's dialog replies (a function runs when it is asked); without it the client has no dialog. */
 async function call(name, args, routes = {}, answer) {
   const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();
   await createVarityServer().connect(serverSide);
   const client = new Client({ name: "price", version: "1" }, { capabilities: answer ? { elicitation: {} } : {} });
   const asked = [];
-  if (answer) client.setRequestHandler(ElicitRequestSchema, async (request) => { asked.push(request.params.message); if (answer === UNANSWERED) throw new Error("timed out"); return answer; });
+  if (answer) client.setRequestHandler(ElicitRequestSchema, async (request) => { asked.push(request.params.message); return typeof answer === "function" ? answer(request.params) : answer; });
   await client.connect(clientSide);
   const calls = [];
   const original = globalThis.fetch;
@@ -109,7 +110,7 @@ test("finding 11: a client with no dialog gets the price and confirmation_requir
   assert.equal(first.out.data.confirmation_required, true);
   assert.equal(first.out.data.sent, false);
   assertStatesPrice(first.out.message);
-  assert.match(first.out.message, /Nothing has been sent yet\. .* confirm: true\.$/);
+  assert.match(first.out.message, /Nothing has been sent yet\. .*, agreed_monthly_max_usd: 56\.42, agreed_smallest_plan_usd: 7\.31 and confirm: true\.$/);
   assert.equal(creates(first.calls), 0);
 
   const second = await call("varity_deploy", { ...REPO, confirm: true });
@@ -134,6 +135,33 @@ test("a client with a dialog is asked the price whatever the call confirms, and 
   assert.equal(unasked.out.data.live, true, "agreeing to a price is not agreeing to replace a live app");
   assert.match(unasked.out.message, /\$14\.00 for this app/);
   assert.equal(creates(unasked.calls), 0);
+});
+
+test("the user has four minutes to answer, a form without the value is a no, and the wait does not use up a folder deploy", async () => {
+  const waits = [];
+  const original = { setTimeout: globalThis.setTimeout, now: Date.now };
+  globalThis.setTimeout = (run, ms, ...rest) => { waits.push(ms); return original.setTimeout(run, ms, ...rest); };
+  const dir = mkdtempSync(join(tmpdir(), "varity-slow-"));
+  writeFileSync(join(dir, "index.html"), "<h1>hi</h1>\n");
+  try {
+    const empty = await call("varity_deploy", REPO, {}, (question) => {
+      assert.equal(question.requestedSchema.required, undefined);
+      return { action: "accept", content: {} };
+    });
+    assert.equal(empty.out.error.code, "NOT_CONFIRMED");
+    assert.ok(waits.includes(240_000));
+
+    const slow = await call("varity_deploy", { path: dir, app_name: "acme-app" }, {
+      "POST /api/deployments/sources": [404, { code: "uploads_unavailable", message: "off" }],
+      "POST /api/github/hosted-repositories": [201, { repository: { id: 42, owner: "varity-hosted", name: "u1-acme-app", full_name: "varity-hosted/u1-acme-app", default_branch: "main", private: true } }],
+      "POST /api/github/changes": [201, { branch: "varity/x", commit_sha: "a".repeat(40), base_sha: "b".repeat(40) }],
+    }, () => { Date.now = () => original.now() + 235_000; return YES; });
+    assert.equal(slow.out.data?.accepted, true, JSON.stringify(slow.out));
+    assert.equal(slow.asked.length, 1);
+  } finally {
+    globalThis.setTimeout = original.setTimeout;
+    Date.now = original.now;
+  }
 });
 
 test("with no served price nothing is asked, guessed or created, also with confirm: true", async () => {
@@ -187,27 +215,34 @@ for (const [tool, args, create, terms, unpriced] of PAID_CREATES) {
     const first = await call(tool, args);
     assert.equal(first.out.data.confirmation_required, true);
     for (const term of terms) assert.match(first.out.message, term);
-    assert.match(first.out.message, new RegExp(`call ${tool} again with the same arguments, agreed_\\w+_usd: [\\d.]+ and confirm: true\\.$`));
+    assert.match(first.out.message, new RegExp(`call ${tool} again with the same arguments, (agreed_\\w+_usd: [\\d.]+(, )?)+ and confirm: true\\.$`));
     assert.doesNotMatch(JSON.stringify(first.out), /aq1\./, "the quote token is not shown");
     assert.equal(sent(first.calls), 0);
 
     const declined = await call(tool, { ...args, confirm: true }, {}, { action: "decline" });
     assert.equal(declined.asked.length, 1, "confirm: true does not replace a dialog the client has");
     assert.equal(sent(declined.calls), 0);
-    const unanswered = await call(tool, { ...args, confirm: true }, {}, UNANSWERED);
-    assert.equal(unanswered.out.data.confirmation_required, true);
-    assert.equal(sent(unanswered.calls), 0, "a question nobody answered is not a yes");
+    for (const nobody of [{ action: "cancel" }, () => { throw new Error("no window"); }]) {
+      const { out, calls } = await call(tool, { ...args, confirm: true }, {}, nobody);
+      assert.equal(out.error.code, "QUESTION_NOT_ANSWERED", "nobody answered: neither a yes nor a refusal");
+      for (const term of terms) assert.match(out.error.message.replace(/^.*?: "/, ""), term);
+      assert.match(out.error.suggestion, /confirm: true does not replace the question .* do not repeat the call there/);
+      assert.ok(out.error.suggestion.includes(DASHBOARD));
+      assert.equal(sent(calls), 0);
+    }
 
     const confirmed = await call(tool, { ...args, confirm: true });
     assert.equal(sent(confirmed.calls), 1);
 
-    const [, argument, amount] = first.out.message.match(/(agreed_\w+_usd): ([\d.]+) and confirm/);
-    const agreed = await call(tool, { ...args, confirm: true, [argument]: Number(amount) });
+    const stated = Object.fromEntries([...first.out.message.matchAll(/(agreed_\w+_usd): ([\d.]+)/g)].map(([, name, amount]) => [name, Number(amount)]));
+    const agreed = await call(tool, { ...args, confirm: true, ...stated });
     assert.equal(sent(agreed.calls), 1);
-    const higher = await call(tool, { ...args, confirm: true, [argument]: Number(amount) / 2 });
-    assert.equal(higher.out.data.confirmation_required, true);
-    assert.match(higher.out.message, /^The price is higher than the one the user agreed to\. /);
-    assert.equal(sent(higher.calls), 0);
+    for (const [name, amount] of Object.entries(stated)) {
+      const higher = await call(tool, { ...args, confirm: true, ...stated, [name]: amount / 2 });
+      assert.equal(higher.out.data.confirmation_required, true, name);
+      assert.ok(higher.out.message.startsWith(`The price is now above the agreed $${amount / 2}. `), higher.out.message);
+      assert.equal(sent(higher.calls), 0);
+    }
 
     const noPrice = await call(tool, { ...args, confirm: true }, unpriced);
     assert.equal(noPrice.out.error.code, "PRICE_UNAVAILABLE");
