@@ -3,6 +3,7 @@ import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { INFRASTRUCTURE } from "./endpoints.js";
 import { usdExact } from "./money.js";
+import { callSignal } from "./public-api.js";
 import { errorResponse, successResponse } from "./responses.js";
 
 /** How long the user has to answer: the SDK default of 60 s is too short to read a price and decide. */
@@ -13,14 +14,15 @@ const ANSWER_TIMEOUT_MS = 240_000;
  * elicitation). "unavailable": this client has no such dialog, so the caller
  * needs the tool's `confirm: true` argument. "unanswered": it has one, and
  * nobody answered: it was cancelled (some clients do that by themselves when
- * no person is present), it failed, or the time ran out.
+ * no person is present), it failed, the time ran out, or the client ended the
+ * tool call. The last one withdraws the question, so a late yes does nothing.
  */
 export async function askUser(server: McpServer, message: string, yes: string): Promise<"yes" | "no" | "unavailable" | "unanswered"> {
   if (!server.server.getClientCapabilities()?.elicitation?.form) return "unavailable";
   try {
     const answer = await server.server.elicitInput(
       { message, requestedSchema: { type: "object", properties: { confirm: { type: "boolean", title: yes } } } },
-      { timeout: ANSWER_TIMEOUT_MS }
+      { timeout: ANSWER_TIMEOUT_MS, signal: callSignal() }
     );
     if (answer.action === "cancel") return "unanswered";
     return answer.action === "accept" && answer.content?.confirm === true ? "yes" : "no";

@@ -215,7 +215,11 @@ or release state.
   that supports form elicitation always asks the user the served price, when
   billing starts and what is held, also when the call carries `confirm: true`.
   The user has 240 s, which the deadlines of a folder deploy do not count. A
-  question that is cancelled, fails or runs out of time sends nothing and
+  tool call that the client ends (cancel or timeout) withdraws the question,
+  and `sendRequest` refuses every paid request of an ended call (`paid`: the
+  creates, the in-place update and `varity_set_env`), so a late yes sends
+  nothing; a request that was already sent is not recalled. A question that is
+  cancelled, fails or runs out of time sends nothing and
   answers `QUESTION_NOT_ANSWERED` (also from `varity_set_env`), which names a
   normal session or the dashboard as the way on. Any other client gets
   `confirmation_required` with that text and sends nothing until

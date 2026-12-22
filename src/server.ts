@@ -46,12 +46,17 @@ export function strictToolInputs(server: McpServer): void {
 /**
  * Every tool callback runs inside its server's call context, so the public
  * client reads this server's credential and client identity even when many
- * servers share one process (IF-SERVER-FACTORY).
+ * servers share one process (IF-SERVER-FACTORY), and the consent dialog and
+ * the paid requests see when the client has ended the call.
  */
 function bindCallContext(server: McpServer, context: CallContext): void {
   const register = server.registerTool.bind(server) as (...args: unknown[]) => unknown;
   (server as { registerTool: unknown }).registerTool = (name: string, config: unknown, cb: (...args: unknown[]) => unknown) =>
-    register(name, config, (...args: unknown[]) => runInCallContext(context, () => cb(...args)));
+    register(name, config, (...args: unknown[]) => {
+      // The SDK passes its request `extra` last; its signal aborts when the client ends the call.
+      const signal = (args.at(-1) as { signal?: AbortSignal } | undefined)?.signal;
+      return runInCallContext({ ...context, signal }, () => cb(...args));
+    });
 }
 
 export interface VarityServerOptions {

@@ -57,11 +57,14 @@ export const PRIVATE_COPY_LIMITS = {
   pacedWindows: 3,
   /** Paced waits per send (#1099 SP30-2): the create, and each commit attempt (its one resend has its own); each resend counts toward the per-actor change limit. */
   maxPacedWaits: 3,
-  /** No commit starts after this (claude.ai cuts a tool call at 240 s). */
+  /** No commit starts after this. Like the two deadlines below, it does not count the time the user took to answer the price question. */
   commitDeadlineMs: 170_000,
   /** No deploy starts after this. */
   deployDeadlineMs: 200_000,
-  /** No request runs past this: each one's timeout is cut to what is left (claude.ai's 240 s, less a margin). */
+  /**
+   * No request runs past this: each one's timeout is cut to what is left. claude.ai cuts a tool call at 240 s and shows no
+   * price question, so there the whole call ends in time; a client that shows one may wait longer by the answer.
+   */
   hardDeadlineMs: 230_000,
   /**
    * The source revision starts only with this much left before the hard deadline: the gateway's own

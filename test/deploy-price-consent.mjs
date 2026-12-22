@@ -8,6 +8,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { pathToFileURL } from "node:url";
 
 process.env.VARITY_GATEWAY_URL = "https://gw.test";
 process.env.VARITY_DEPLOY_KEY = "deploy-key";
@@ -16,7 +17,7 @@ delete process.env.VARITY_API_KEY;
 
 const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
 const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
-const { ElicitRequestSchema } = await import("@modelcontextprotocol/sdk/types.js");
+const { ElicitRequestSchema, ListRootsRequestSchema } = await import("@modelcontextprotocol/sdk/types.js");
 const { createVarityServer } = await import("../dist/server.js");
 
 const CREATE = "POST /api/deployments";
@@ -247,6 +248,59 @@ for (const [tool, args, create, terms, unpriced] of PAID_CREATES) {
     const noPrice = await call(tool, { ...args, confirm: true }, unpriced);
     assert.equal(noPrice.out.error.code, "PRICE_UNAVAILABLE");
     assert.equal(sent(noPrice.calls), 0, "confirm: true cannot agree to a price nobody stated");
+  });
+}
+
+/** Calls a tool that the client ends: while the question is open, or (`afterYes`) right after the yes. */
+async function endedCall(name, args, route, afterYes) {
+  const ended = new AbortController();
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();
+  let asked = 0;
+  let withdrawn = false;
+  await createVarityServer({
+    // Read once more for the paid request itself: the last wait before it is sent.
+    credentialProvider: async () => { if (afterYes && asked) { ended.abort(); await wait(20); } return "deploy-key"; },
+  }).connect(serverSide);
+  const client = new Client({ name: "price", version: "1" }, { capabilities: { elicitation: {}, roots: {} } });
+  client.setRequestHandler(ListRootsRequestSchema, async () => ({ roots: [{ uri: pathToFileURL(process.cwd()).href }] }));
+  client.setRequestHandler(ElicitRequestSchema, async (_question, { signal }) => { asked++; if (!afterYes) await wait(120); withdrawn = signal.aborted; return YES; });
+  await client.connect(clientSide);
+  const calls = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    const { pathname, search } = new URL(url);
+    const sent = `${init.method ?? "GET"} ${pathname}${search}`;
+    calls.push(sent);
+    const [status, body] = { ...PRICES, "GET /api/deployments/shop": [200, { deployment: { id: "shop", runtime: "dynamic", status: "live" } }],
+      "PATCH /api/deployments/shop/env": PRICES[CREATE] }[sent] ?? [404, { code: "not_found" }];
+    return { ok: status < 300, status, json: async () => body };
+  };
+  try {
+    await assert.rejects(client.callTool({ name, arguments: args }, undefined, afterYes ? { signal: ended.signal } : { timeout: 60 }));
+    await wait(200);
+    assert.equal(asked, 1, name);
+    // The SDK client ignores the withdrawal of request id 0; here the roots question takes that id.
+    if (name === "varity_set_env") assert.equal(withdrawn, !afterYes, "the question of an ended call is withdrawn");
+    return calls.filter((sent) => sent === route).length;
+  } finally {
+    globalThis.fetch = original;
+    await client.close();
+  }
+}
+
+for (const afterYes of [false, true]) {
+  test(`a call the client ended ${afterYes ? "between the yes and the create" : "before a late yes"} sends nothing that is paid`, async () => {
+    const dir = mkdtempSync(join(process.cwd(), ".consent-"));
+    writeFileSync(join(dir, ".env"), "API_KEY=do-not-show\n");
+    const sent = {};
+    try {
+      for (const [tool, args, create] of PAID_CREATES) sent[tool] = await endedCall(tool, args, create, afterYes);
+      sent.varity_set_env = await endedCall("varity_set_env", { deployment: "shop", path: dir, keys: ["API_KEY"] }, "PATCH /api/deployments/shop/env", afterYes);
+    } finally {
+      rmSync(dir, { recursive: true });
+    }
+    assert.deepEqual(sent, { varity_deploy: 0, varity_deploy_template: 0, varity_deploy_agent: 0, varity_machines_create: 0, varity_set_env: 0 });
   });
 }
 
