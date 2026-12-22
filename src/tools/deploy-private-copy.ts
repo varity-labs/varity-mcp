@@ -17,6 +17,7 @@ import {
   type PublicRunAcceptance,
 } from "../utils/public-api.js";
 import { acceptanceSummary, checkStatusAction, lifecycleAcceptance, startUnconfirmed } from "../utils/lifecycle-acceptance.js";
+import { acceptedPrice, type DeployPrice } from "./deploy-price.js";
 import type { CollectedFolder } from "./pack.js";
 
 /**
@@ -85,6 +86,8 @@ export interface FolderDeploy {
   startedAt: number;
   /** The price and replacement consent: runs after the folder is read (and packed) and before anything is sent. */
   consent?: () => Promise<ToolResult | null>;
+  /** The price the user agreed to for a new app; undefined when a live app is replaced. */
+  price?: () => DeployPrice | undefined;
 }
 
 /** The one wait of a paced run (PLAN-2.3.30 §2.11); tests replace it to advance a fake clock. */
@@ -582,10 +585,11 @@ export async function deployPrivateCopy(collected: CollectedFolder, deploy: Fold
     return errorResponse("DEPLOY_FAILED", "Varity saved this folder, but the deploy was not started.", AGAIN);
   }
   const acceptance = await lifecycleAcceptance(accepted, timeoutBefore(deploy.startedAt + limits.hardDeadlineMs));
+  const agreed = acceptedPrice(deploy.price?.());
   return successResponse(
-    { accepted: true, id: accepted.id ?? null, app_name: accepted.app_name ?? null, ...savedData, ...acceptance },
+    { accepted: true, id: accepted.id ?? null, app_name: accepted.app_name ?? null, ...savedData, ...agreed.data, ...acceptance },
     `${lead}Varity saved a private copy of this folder (${saved}) and is building it. ` +
       (secrets.length > 0 ? "Give the app its settings with varity_set_env. " : "") +
-      acceptanceSummary("Deploy", accepted.id, acceptance)
+      acceptanceSummary("Deploy", accepted.id, acceptance) + agreed.text
   );
 }

@@ -20,6 +20,7 @@ delete process.env.VARITY_API_KEY;
 const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
 const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
 const { createVarityServer } = await import("../dist/server.js");
+const { DEPLOY_PRICE } = await import("./fixtures/priced-deploy.mjs");
 
 const RUN = "19c9f0b2-5ffa-4391-a096-dd964787f929";
 
@@ -33,7 +34,7 @@ async function call(name, args, routes) {
   globalThis.fetch = async (url, init) => {
     const path = new URL(url).pathname;
     calls.push(`${init.method} ${path}`);
-    const [status, body] = routes[`${init.method} ${path}`] ?? routes[path] ?? [404, { code: "not_found" }];
+    const [status, body] = routes[`${init.method} ${path}`] ?? routes[path] ?? (path === "/api/pricing" ? DEPLOY_PRICE : undefined) ?? [404, { code: "not_found" }];
     return { ok: status >= 200 && status < 300, status, json: async () => body };
   };
   try {

@@ -1,3 +1,4 @@
+import { ASKS_FIRST } from "../utils/ask-user.js";
 import { CHAT_AND_BUILD_URL } from "../utils/public-api.js";
 
 /**
@@ -72,8 +73,7 @@ export function deployDescription(local: boolean): string {
     "use varity_deploy_template instead. To ship new code for an app that is already deployed, push it and call " +
     "varity_deploy again with the same app_name: the same owner and workload shape updates that app in place at " +
     "the latest commit (varity_redeploy does not pick up new commits). " +
-    "Before it creates a new app, the tool states the price, that billing starts and the balance hold, and asks: nothing is sent until the user agrees. " +
-    "If the answer is confirmation_required, show the user that price and call again with confirm: true only if they agree. " +
+    `${ASKS_FIRST} ` +
     "When that app name is already live, the tool asks first: it sends nothing until the user agrees and you call it again with confirm_replace: true. " +
     (local ? "For a folder, call varity_deploy again with the same path and app_name: it sends the folder again and updates that app in place, with the same confirm_replace consent for a live app. " : "") +
     "To stop a deployment and its billing, use varity_delete_deployment."

@@ -16,8 +16,23 @@ interface DocSection {
 }
 
 const DOC_CACHE_TTL_MS = 5 * 60 * 1000;
+/** The whole read, body included; the docs text is under half a megabyte. */
+const DOC_FETCH_TIMEOUT_MS = 6000;
+const DOC_MAX_BYTES = 4_000_000;
 let sectionsCache: { sections: DocSection[]; fetchedAt: number } | null = null;
 let lastFetchFailure: string | null = null;
+
+/** The body as text; a body over the cap is refused as soon as it passes it. */
+async function readCapped(res: Response): Promise<string> {
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for await (const chunk of res.body ?? []) {
+    size += chunk.length;
+    if (size > DOC_MAX_BYTES) throw new Error("the docs text is larger than expected");
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
 
 /** Fetch the live llms docs (full content, falling back to the index) and split into sections. */
 async function getDocSections(): Promise<DocSection[]> {
@@ -31,19 +46,12 @@ async function getDocSections(): Promise<DocSection[]> {
   ];
   for (const url of sources) {
     try {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 6000);
-      let res: Response;
-      try {
-        res = await fetch(url, { signal: controller.signal });
-      } finally {
-        clearTimeout(timeout);
-      }
+      const res = await fetch(url, { signal: AbortSignal.timeout(DOC_FETCH_TIMEOUT_MS) });
       if (!res.ok) {
         lastFetchFailure = `${url} returned HTTP ${res.status}`;
         continue;
       }
-      const text = await res.text();
+      const text = await readCapped(res);
       const sections = splitIntoSections(text);
       if (sections.length) {
         sectionsCache = { sections, fetchedAt: Date.now() };
@@ -101,16 +109,8 @@ function subjectWords(query: string): string[] {
   return [...new Set(subject.length ? subject : words)];
 }
 
-/** Where the user's code is. A section about another source cannot do what was asked. */
-const SOURCE_WORDS = ["folder", "directory", "repository", "repo", "image"];
-
-/**
- * Sections in order of how many asked words they cover, then of whether a
- * title names them. When the question names where the code is ("from a
- * folder"), only sections that mention that source are answers.
- */
+/** Sections in order of how many asked words they cover, then of whether a title names them. */
 function rankSections(sections: DocSection[], words: string[]): Array<DocSection & { covered: string[] }> {
-  const source = SOURCE_WORDS.find((word) => words.includes(word));
   return sections
     .map((section) => {
       const [title, page, body] = [section.title, section.page, section.body].map((text) => text.toLowerCase());
@@ -121,7 +121,7 @@ function rankSections(sections: DocSection[], words: string[]): Array<DocSection
       );
       return { ...section, covered, weight };
     })
-    .filter((section) => section.covered.length > 0 && (!source || section.covered.includes(source)))
+    .filter((section) => section.covered.length > 0)
     .sort((a, b) => b.covered.length - a.covered.length || b.weight - a.weight);
 }
 
@@ -141,9 +141,12 @@ export function registerSearchDocsTool(server: McpServer): void {
           ),
         maxResults: z
           .number()
+          .int()
+          .min(1)
+          .max(10)
           .optional()
           .default(3)
-          .describe("Maximum number of results to return (default: 3)"),
+          .describe("Maximum number of results to return, 1 to 10 (default: 3)"),
       },
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     },

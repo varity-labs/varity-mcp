@@ -18,6 +18,7 @@ delete process.env.VARITY_API_KEY;
 const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
 const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
 const { createVarityServer } = await import("../dist/server.js");
+const { DEPLOY_PRICE, PRICE_READ } = await import("./fixtures/priced-deploy.mjs");
 
 const RUN_ID = "19c9f0b2-5ffa-4391-a096-dd964787f929";
 
@@ -97,8 +98,9 @@ test("#111: the confirmed call replaces the live app and sends the POST", async 
 
 test("a deleted namesake permits one repo create without replacement consent", async () => {
   const { out, calls } = await run(
-    { repo_url: "https://github.com/acme/app", app_name: "acme-app" },
+    { repo_url: "https://github.com/acme/app", app_name: "acme-app", confirm: true },
     {
+      [PRICE_READ]: DEPLOY_PRICE,
       "GET /api/deployments/acme-app": [200, {
         deployment: { id: "d1", app_name: "acme-app", status: "deleted" },
       }],

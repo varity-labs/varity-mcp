@@ -24,6 +24,7 @@ delete process.env.VARITY_API_KEY;
 const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
 const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
 const { createVarityServer } = await import("../dist/server.js");
+const { DEPLOY_PRICE, PRICE_READ } = await import("./fixtures/priced-deploy.mjs");
 const { locatorName } = await import("../dist/tools/deploy-private-copy.js");
 
 const FIXTURE = JSON.parse(readFileSync(new URL("./fixtures/gateway-98042b77-source-revision.json", import.meta.url), "utf8"));
@@ -86,6 +87,7 @@ function stubGateway(routes, { clock } = {}) {
     let reply = routes[route];
     if (Array.isArray(reply) && (Array.isArray(reply[0]) || reply[0] === "throw")) reply = reply[Math.min(call.index, reply.length - 1)];
     if (reply === undefined && route === CHANGES) reply = [201, { branch: body.branch, commit_sha: sha(calls.filter((c) => c.route === CHANGES).length), base_sha: sha(999) }];
+    if (reply === undefined && route === PRICE_READ) reply = DEPLOY_PRICE;
     if (reply === "throw") throw new TypeError("fetch failed");
     const [status, payload, headers = {}] = reply ?? [404, { code: "not_found", message: "Not found" }];
     const lower = Object.fromEntries(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), String(v)]));
@@ -126,8 +128,8 @@ async function deploy(routes, { clock, args = {} } = {}) {
   const { dir, cleanup } = project();
   const stub = stubGateway(routes, { clock });
   try {
-    // A redeploy of a live app is a replacement the user has already agreed to (mcp#111).
-    const result = await client.callTool({ name: "varity_deploy", arguments: { path: dir, confirm_replace: true, ...args } });
+    // A redeploy of a live app is a replacement the user has already agreed to (mcp#111); a new app's price is agreed with confirm.
+    const result = await client.callTool({ name: "varity_deploy", arguments: { path: dir, confirm: true, confirm_replace: true, ...args } });
     return { isError: Boolean(result.isError), out: JSON.parse(result.content[0].text), calls: stub.calls };
   } finally {
     stub.restore();
@@ -137,8 +139,8 @@ async function deploy(routes, { clock, args = {} } = {}) {
 }
 
 const of = (calls, route) => calls.filter((c) => c.route === route);
-/** The routes a run sent, without the upload probe and the billing-copy read that enriches a 503 (`withBillingCopy`). */
-const routes = (calls) => calls.map((c) => c.route).filter((r) => r !== SOURCES && r !== "GET /api/pricing");
+/** The routes a run sent, without the upload probe and the price reads: a new app's price and the billing copy that enriches a 503 (`withBillingCopy`). */
+const routes = (calls) => calls.map((c) => c.route).filter((r) => r !== SOURCES && r !== PRICE_READ);
 const UNCONFIRMED = `Check varity_deploy_status with "${APP}" before deploying again.`;
 
 test("T1: a dynamic app this private copy runs is updated in place through an approved source revision, never re-created", async () => {

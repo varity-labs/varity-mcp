@@ -19,6 +19,7 @@ process.env.VARITY_DEPLOY_KEY = "deploy-key";
 const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
 const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
 const { createVarityServer } = await import("../dist/server.js");
+const { DEPLOY_PRICE, PRICE_READ } = await import("./fixtures/priced-deploy.mjs");
 
 const RUN_ID = "19c9f0b2-5ffa-4391-a096-dd964787f929";
 const TEMPLATE = { id: "demo", name: "Demo", private: false, required_env: [], requiredEnv: [], pricing: { monthlyUsd: 14 }, certification: { state: "certified" } };
@@ -48,7 +49,7 @@ function stubGateway(routes) {
   globalThis.fetch = async (url, init) => {
     const route = `${init.method} ${new URL(url).pathname}`;
     calls.push({ route, init, body: init.body === undefined ? undefined : JSON.parse(init.body) });
-    const queue = routes[route] ?? [[404, { code: "not_found" }]];
+    const queue = routes[route] ?? (route === PRICE_READ ? [DEPLOY_PRICE] : undefined) ?? [[404, { code: "not_found" }]];
     const index = Math.min(used[route] ?? 0, queue.length - 1);
     used[route] = (used[route] ?? 0) + 1;
     const [status, body] = queue[index];

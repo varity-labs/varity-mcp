@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { askBeforePaying, noPrice } from "../utils/ask-user.js";
+import { askBeforePaying, ASKS_FIRST, confirmInput, noPrice } from "../utils/ask-user.js";
 import { usdExact } from "../utils/money.js";
 import { successResponse, errorResponse } from "../utils/responses.js";
 import {
@@ -78,6 +78,7 @@ export interface MachineCreateInput {
   idempotency_key?: string;
   gpu?: boolean;
   confirm?: boolean;
+  agreed_hourly_usd?: number;
 }
 
 interface MachineQuote {
@@ -115,7 +116,8 @@ async function agreeToQuote(server: McpServer, input: MachineCreateInput, quote:
   if (!hourly || !held) return noPrice("machine", "varity_machines_create");
   return askBeforePaying(server, {
     tool: "varity_machines_create", question: machineQuestion(input, quote, hourly, held), yes: "Yes, create it and start billing",
-    confirm: input.confirm, data: { name: input.name, quote: shownQuote(quote) },
+    confirm: input.confirm, price: { amount: hourly, agreed: input.agreed_hourly_usd, argument: "agreed_hourly_usd" },
+    data: { name: input.name, quote: shownQuote(quote) },
   });
 }
 
@@ -271,8 +273,7 @@ export function registerMachinesTools(server: McpServer): void {
         "Create a Varity CPU or GPU virtual machine the developer can SSH into. Requires the developer's own SSH PUBLIC key " +
         "(e.g. the contents of ~/.ssh/id_ed25519.pub); never pass a private key. Get profile_id and os_image from " +
         "varity_machines_list with include_profiles (and gpu: true for a GPU VM, then pass gpu: true here too). " +
-        "The machine bills hourly until varity_machines_delete. Before it creates anything, it states the quoted price, the minimum charge and the balance hold, and asks: " +
-        "if the answer is confirmation_required, show the user that price and call again with confirm: true only if they agree.",
+        `The machine bills hourly until varity_machines_delete, with a minimum charge at the start. ${ASKS_FIRST}`,
       inputSchema: {
         name: z.string().min(1).max(63).describe("Lowercase machine name, e.g. 'dev-box'."),
         profile_id: z.string().min(1).describe("Machine profile id (mp-...)."),
@@ -284,10 +285,12 @@ export function registerMachinesTools(server: McpServer): void {
           .describe("The developer's SSH public key, e.g. 'ssh-ed25519 AAAA... user@host'."),
         additional_storage_gb: z.number().int().min(0).optional().describe("Extra disk in GB (CPU machines only)."),
         gpu: z.boolean().optional().describe("Create a GPU virtual machine from a GPU VM profile."),
-        confirm: z
-          .boolean()
+        confirm: confirmInput,
+        agreed_hourly_usd: z
+          .number()
+          .positive()
           .optional()
-          .describe("Set to true only after the user agreed to the price this tool stated. Without it, no machine is created: the user is asked first, or the answer is confirmation_required with the price."),
+          .describe("The hourly price in USD the user agreed to, as this tool stated it. With confirm: true, a higher quote now is asked about again."),
         idempotency_key: z
           .string()
           .regex(/^[A-Za-z0-9._:-]{8,128}$/)

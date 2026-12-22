@@ -49,6 +49,18 @@ export async function readDeployPrice(image: boolean, volumeGb: number | undefin
   };
 }
 
+/** The price an accepted new deploy was agreed at: the answer's `price` and its sentence. Empty for a replaced app. */
+export function acceptedPrice(price: DeployPrice | undefined): { data: { price?: DeployPrice }; text: string } {
+  if (!price) return { data: {}, text: "" };
+  const site = price.static_site_monthly_usd;
+  return {
+    data: { price },
+    text:
+      ` Price: ${monthlyMaximum(price.app_monthly_max_usd)} on ${price.smallest_plan}, at most ${usd(price.largest_plan_monthly_max_usd)}/month on ${price.largest_plan}` +
+      `${typeof site === "number" ? `; as a static site ${site === 0 ? "free right now" : `${usd(site)}/month`}` : ""}.`,
+  };
+}
+
 /** When an app's billing starts, what a paid start holds and when that is released. */
 function appTerms(held: string): string {
   return (

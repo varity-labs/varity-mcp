@@ -156,7 +156,7 @@ export async function confirmSend(
   if (answer === "no") {
     return errorResponse("ENV_NOT_CONFIRMED", "The user did not confirm, so nothing was sent.", "Ask the user before trying again.");
   }
-  if (answer === "yes" || confirm === true) return null;
+  if (answer === "yes" || (answer === "unavailable" && confirm === true)) return null;
   return successResponse(
     { confirmation_required: true, keys: [...keys], target, sent: false },
     `${question} Nothing has been sent yet. Ask the user; if they agree, call this tool again with the same arguments and confirm: true.`

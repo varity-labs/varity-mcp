@@ -4,7 +4,7 @@
  * answer that works.
  */
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -40,6 +40,8 @@ Object.assign(PRICES, {
 });
 const TEMPLATE_TERMS = [/up to \$23\.19\/month/, /Billing starts when the app is live/, /holds one month's maximum .* \(\$23\.19\)\. .* released/];
 const PAID_CREATES = [
+  ["varity_deploy", { repo_url: "https://github.com/acme/app", app_name: "acme-app" }, CREATE, [/^Deploy acme-app\?/, /up to \$56\.42\/month/],
+    { "GET /api/pricing?profile=web-app&preset=pro": [503, { code: "x" }] }],
   ["varity_deploy_template", { template: "demo", name: "shop" }, TEMPLATE_CREATE, [/^Deploy Demo as shop\?/, ...TEMPLATE_TERMS],
     { "GET /api/templates/demo": template({ pricing: { monthlyUsd: null } }) }],
   ["varity_deploy_agent", { agent: "demo" }, TEMPLATE_CREATE, [/^Deploy Demo\?/, ...TEMPLATE_TERMS],
@@ -53,13 +55,14 @@ const PAID_CREATES = [
 ];
 const REPO = { repo_url: "https://github.com/acme/app", app_name: "acme-app" };
 
+const UNANSWERED = {};
 /** `answer`: how the client's dialog replies; without it the client has no dialog. */
 async function call(name, args, routes = {}, answer) {
   const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();
   await createVarityServer().connect(serverSide);
   const client = new Client({ name: "price", version: "1" }, { capabilities: answer ? { elicitation: {} } : {} });
   const asked = [];
-  if (answer) client.setRequestHandler(ElicitRequestSchema, async (request) => { asked.push(request.params.message); return answer; });
+  if (answer) client.setRequestHandler(ElicitRequestSchema, async (request) => { asked.push(request.params.message); if (answer === UNANSWERED) throw new Error("timed out"); return answer; });
   await client.connect(clientSide);
   const calls = [];
   const original = globalThis.fetch;
@@ -68,7 +71,8 @@ async function call(name, args, routes = {}, answer) {
     const route = `${init.method ?? "GET"} ${pathname}${search}`;
     calls.push(route);
     const [status, body] = { ...PRICES, ...routes }[route] ?? [404, { code: "not_found" }];
-    return { ok: status < 300, status, json: async () => body, text: async () => body };
+    if (typeof body === "string") return new Response(body, { status });
+    return { ok: status < 300, status, json: async () => body };
   };
   try {
     return { out: JSON.parse((await client.callTool({ name, arguments: args })).content[0].text), calls, asked };
@@ -113,12 +117,18 @@ test("finding 11: a client with no dialog gets the price and confirmation_requir
   assert.equal(creates(second.calls), 1);
 });
 
-test("finding 11: a call that already confirms is not asked again, dialog or not", async () => {
-  for (const args of [{ confirm: true }, { confirm_replace: true }]) {
-    const { calls, asked } = await call("varity_deploy", { ...REPO, ...args }, {}, { action: "decline" });
-    assert.equal(asked.length, 0);
-    assert.equal(creates(calls), 1);
+test("a client with a dialog is asked the price whatever the call confirms, and confirm_replace never stands in for it", async () => {
+  for (const args of [{ confirm: true }, { confirm_replace: true }, { confirm: true, confirm_replace: true }]) {
+    const { out, calls, asked } = await call("varity_deploy", { ...REPO, ...args }, {}, { action: "decline" });
+    assert.equal(asked.length, 1);
+    assertStatesPrice(asked[0]);
+    assert.equal(out.error.code, "NOT_CONFIRMED");
+    assert.equal(creates(calls), 0);
   }
+  const mistyped = await call("varity_deploy", { ...REPO, confirm_replace: true });
+  assert.equal(mistyped.out.data.confirmation_required, true, "no app of that name: this is a new app and a new cost");
+  assertStatesPrice(mistyped.out.message);
+  assert.equal(creates(mistyped.calls), 0);
   const live = { "GET /api/deployments/acme-app": [200, { deployment: { id: "d1", status: "live", billing: { fixed_monthly_cost_usd: 14 } } }] };
   const unasked = await call("varity_deploy", { ...REPO, confirm: true }, live);
   assert.equal(unasked.out.data.live, true, "agreeing to a price is not agreeing to replace a live app");
@@ -126,11 +136,38 @@ test("finding 11: a call that already confirms is not asked again, dialog or not
   assert.equal(creates(unasked.calls), 0);
 });
 
-test("finding 11: with no served price nothing is asked, guessed or created", async () => {
-  const { out, calls, asked } = await call("varity_deploy", REPO, { "GET /api/pricing?profile=web-app": [503, { code: "x" }] }, { action: "accept", content: { confirm: true } });
-  assert.equal(out.success, false);
-  assert.match(out.error.message, /Nothing was created or charged\.$/);
-  assert.equal(asked.length + creates(calls), 0);
+test("with no served price nothing is asked, guessed or created, also with confirm: true", async () => {
+  const unread = { "GET /api/pricing?profile=web-app": [503, { code: "x" }] };
+  for (const [args, answer] of [[REPO, { action: "accept", content: { confirm: true } }], [{ ...REPO, confirm: true, confirm_replace: true }, undefined]]) {
+    const { out, calls, asked } = await call("varity_deploy", args, unread, answer);
+    assert.equal(out.error.code, "PRICE_UNAVAILABLE");
+    assert.match(out.error.message, /Nothing was created or charged\.$/);
+    assert.equal(asked.length + creates(calls), 0);
+  }
+});
+
+test("an accepted new app states its price; a private repository asks once and carries it to the folder deploy", async () => {
+  const direct = await call("varity_deploy", { ...REPO, confirm: true });
+  assert.equal(direct.out.data.price.largest_plan_monthly_max_usd, 56.42);
+  assert.match(direct.out.message, /Price: up to \$7\.31\/month .* on Starter, at most \$56\.42\/month on Pro/);
+
+  const dir = mkdtempSync(join(tmpdir(), "varity-private-"));
+  mkdirSync(join(dir, ".git"));
+  writeFileSync(join(dir, ".git", "config"), '[remote "origin"]\n\turl = https://github.com/acme/secret\n');
+  writeFileSync(join(dir, ".git", "HEAD"), "ref: refs/heads/main\n");
+  writeFileSync(join(dir, "index.html"), "<h1>hi</h1>\n");
+  let creating = 0;
+  const { out, asked } = await call("varity_deploy", { path: dir, app_name: "acme-app" }, {
+    get [CREATE]() { return creating++ === 0 ? [422, { code: "source_repository_unreadable", message: "x" }] : PRICES[CREATE]; },
+    "POST /api/deployments/sources": [201, {
+      source_id: "src_0123456789abcdef0123456789abcdef", upload_url: "/api/deployments/sources/src_0123456789abcdef0123456789abcdef",
+      upload_method: "PUT", upload_headers: {}, max_bytes: 52428800, expires_at: "2999-01-01T00:00:00Z",
+    }],
+    "PUT /api/deployments/sources/src_0123456789abcdef0123456789abcdef": [200, { state: "sealed", digest: `sha256:${"a".repeat(64)}`, size: 1, file_count: 1, format: "tar.gz" }],
+  }, { action: "accept", content: { confirm: true } });
+  assert.equal(out.data?.accepted, true, JSON.stringify(out));
+  assert.equal(asked.length, 1, "one call asks once");
+  assert.equal(out.data.price.app_monthly_max_usd, 7.31);
 });
 
 for (const [tool, args, create, terms, unpriced] of PAID_CREATES) {
@@ -150,13 +187,27 @@ for (const [tool, args, create, terms, unpriced] of PAID_CREATES) {
     const first = await call(tool, args);
     assert.equal(first.out.data.confirmation_required, true);
     for (const term of terms) assert.match(first.out.message, term);
-    assert.match(first.out.message, new RegExp(`call ${tool} again with the same arguments and confirm: true\\.$`));
+    assert.match(first.out.message, new RegExp(`call ${tool} again with the same arguments, agreed_\\w+_usd: [\\d.]+ and confirm: true\\.$`));
     assert.doesNotMatch(JSON.stringify(first.out), /aq1\./, "the quote token is not shown");
     assert.equal(sent(first.calls), 0);
 
-    const confirmed = await call(tool, { ...args, confirm: true }, {}, { action: "decline" });
-    assert.equal(confirmed.asked.length, 0);
+    const declined = await call(tool, { ...args, confirm: true }, {}, { action: "decline" });
+    assert.equal(declined.asked.length, 1, "confirm: true does not replace a dialog the client has");
+    assert.equal(sent(declined.calls), 0);
+    const unanswered = await call(tool, { ...args, confirm: true }, {}, UNANSWERED);
+    assert.equal(unanswered.out.data.confirmation_required, true);
+    assert.equal(sent(unanswered.calls), 0, "a question nobody answered is not a yes");
+
+    const confirmed = await call(tool, { ...args, confirm: true });
     assert.equal(sent(confirmed.calls), 1);
+
+    const [, argument, amount] = first.out.message.match(/(agreed_\w+_usd): ([\d.]+) and confirm/);
+    const agreed = await call(tool, { ...args, confirm: true, [argument]: Number(amount) });
+    assert.equal(sent(agreed.calls), 1);
+    const higher = await call(tool, { ...args, confirm: true, [argument]: Number(amount) / 2 });
+    assert.equal(higher.out.data.confirmation_required, true);
+    assert.match(higher.out.message, /^The price is higher than the one the user agreed to\. /);
+    assert.equal(sent(higher.calls), 0);
 
     const noPrice = await call(tool, { ...args, confirm: true }, unpriced);
     assert.equal(noPrice.out.error.code, "PRICE_UNAVAILABLE");
@@ -175,6 +226,12 @@ test("a template that needs settings asks once, for the setting names and the pr
     assert.match(asked[0], /^Deploy Demo with API_KEY from your \.env file\? It costs up to \$23\.19/);
     assert.doesNotMatch(asked[0] + JSON.stringify(out), /do-not-show/);
     assert.equal(calls.filter((route) => route === TEMPLATE_CREATE).length, 1);
+
+    const declined = await call("varity_deploy_template", { template: "demo", path: dir, confirm: true }, {
+      "GET /api/templates/demo": template({ requiredEnv: ["API_KEY"] }),
+    }, { action: "decline" });
+    assert.equal(declined.asked.length, 1, "the values of a .env file are never sent past the client's own dialog");
+    assert.equal(declined.calls.filter((route) => route === TEMPLATE_CREATE).length, 0);
   } finally {
     rmSync(dir, { recursive: true });
   }
@@ -215,22 +272,60 @@ Deploy static websites with the CLI.
 
 URL: https://docs.varity.so/guides/editor/
 
-Your editor can deploy a project folder.
+Your editor can deploy a project folder. To upload a local copy, open it in your editor.
+
+---
+
+## Custom Domains
+
+URL: https://docs.varity.so/guides/domains/
+
+Add a custom domain to your app.
 `;
 
-test("finding 14: docs results carry their page's address, and one about another source is not an answer", async () => {
+test("a docs read that stalls in its body or is far too large ends with a plain answer", async () => {
+  const original = { fetch: globalThis.fetch, timeout: AbortSignal.timeout };
+  AbortSignal.timeout = () => { const stop = new AbortController(); setTimeout(() => stop.abort(new Error("timed out")), 20); return stop.signal; };
+  const stalled = (signal) => new ReadableStream({ start: (body) => signal.addEventListener("abort", () => body.error(signal.reason)) });
+  const huge = () => new ReadableStream({ pull: (body) => body.enqueue(new Uint8Array(1_000_000)) });
+  try {
+    for (const [body, reason] of [[stalled, /timed out/], [huge, /larger than expected/]]) {
+      const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();
+      await createVarityServer().connect(serverSide);
+      const client = new Client({ name: "price", version: "1" });
+      await client.connect(clientSide);
+      globalThis.fetch = async (_url, init) => new Response(body(init.signal));
+      const { data, message } = JSON.parse((await client.callTool({ name: "varity_search_docs", arguments: { query: "domains" } })).content[0].text);
+      assert.deepEqual(data.results, []);
+      assert.match(message, reason);
+      await client.close();
+    }
+  } finally {
+    globalThis.fetch = original.fetch;
+    AbortSignal.timeout = original.timeout;
+  }
+});
+
+test("finding 14: docs results carry their page's address, and say which asked words they do not mention", async () => {
   const { out } = await call("varity_search_docs", { query: "deploy a static website from a folder" }, {
     "GET /llms-full.txt": [200, DOCS],
   });
   const { results } = out.data;
   assert.ok(results.length > 0);
   for (const result of results) {
-    assert.match(result.url, /^https:\/\/docs\.varity\.so\/(cli\/deploy|guides\/editor)\/$/);
+    assert.match(result.url, /^https:\/\/docs\.varity\.so\/(cli\/deploy|guides\/(editor|domains))\/$/);
     assert.doesNotMatch(result.title, /^Deploy from the folder/, "a shell comment is not a heading");
-    assert.match(`${result.title} ${result.content}`, /folder/i);
+    assert.equal(result.does_not_mention?.includes("folder") ?? false, !/folder/i.test(`${result.title} ${result.content}`));
   }
   const editor = results.find((result) => result.url.endsWith("/guides/editor/"));
   assert.deepEqual(editor.does_not_mention, ["static", "website"]);
+});
+
+test("a docs question that names a source word is not limited to pages with that word", async () => {
+  const best = async (query) =>
+    (await call("varity_search_docs", { query, maxResults: 1 }, { "GET /llms-full.txt": [200, DOCS] })).out.data.results[0]?.url;
+  assert.match(await best("add a custom domain to my repository app"), /\/guides\/domains\/$/);
+  assert.match(await best("how do I upload a local directory from my editor"), /\/guides\/editor\/$/);
 });
 
 test("finding 15: a plain HTML folder is told it needs no server or build, not to install dependencies", async () => {

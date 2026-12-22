@@ -212,15 +212,19 @@ or release state.
   (`src/utils/ask-user.ts`) is the one gate of `varity_deploy`,
   `varity_deploy_template`, `varity_deploy_agent` and
   `varity_machines_create`, before the first create or upload request. A client
-  that supports elicitation asks the user the served price, when billing starts
-  and what is held; any other gets `confirmation_required` with that text and
-  sends nothing until `confirm: true`. A call that already carries
-  `confirm: true` is not asked again. Without a served price nothing is sent.
+  that supports form elicitation always asks the user the served price, when
+  billing starts and what is held, also when the call carries `confirm: true`;
+  a question left unanswered sends nothing. Any other client gets
+  `confirmation_required` with that text and sends nothing until
+  `confirm: true`, which only replaces the question there. A call may carry the
+  agreed price (`agreed_monthly_max_usd`, `agreed_hourly_usd`): a higher price
+  now is asked about again. Without a served price nothing is sent.
 - The price comes from the API each time. A new app reads `GET /api/pricing`
   (`src/tools/deploy-price.ts`: smallest and largest plan with the asked
   storage, and the account's static-site price for code; `deployConsent` runs
-  it where the replacement gate below runs, and `confirm: true` or
-  `confirm_replace: true` skips that read). A template uses its catalog
+  it where the replacement gate below runs, once per call, and the accepted
+  answer returns it as `price`). `confirm_replace: true` agrees to replace a
+  live app and to nothing else. A template uses its catalog
   `pricing.monthlyUsd`; one question covers the price and the names of the
   settings read from `.env`. A machine uses its own quote: `authorization_usd`
   is both the hold and the minimum charge once the machine has started, and

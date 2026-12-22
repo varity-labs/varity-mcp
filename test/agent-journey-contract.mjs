@@ -18,6 +18,7 @@ delete process.env["VARITY_API_KEY"];
 const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
 const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
 const { createVarityServer } = await import("../dist/server.js");
+const { DEPLOY_PRICE } = await import("./fixtures/priced-deploy.mjs");
 const api = await import("../dist/utils/public-api.js");
 
 const payload = (response) => JSON.parse(response.content[0].text);
@@ -29,7 +30,7 @@ function stubGateway(routes) {
   globalThis.fetch = async (url, init) => {
     const path = new URL(url).pathname;
     calls.push({ path, url: String(url), init });
-    const [status, body] = routes[path] ?? [404, { code: "not_found" }];
+    const [status, body] = routes[path] ?? (path === "/api/pricing" ? DEPLOY_PRICE : undefined) ?? [404, { code: "not_found" }];
     return { ok: status >= 200 && status < 300, status, json: async () => body };
   };
   return { calls, restore: () => { globalThis.fetch = original; } };

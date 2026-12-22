@@ -10,9 +10,9 @@ import {
   VarityPublicApiError,
 } from "../utils/public-api.js";
 import { acceptanceSummary, checkStatusAction, lifecycleAcceptance, startUnconfirmed } from "../utils/lifecycle-acceptance.js";
-import { askBeforePaying, noPrice } from "../utils/ask-user.js";
+import { agreedMonthlyInput, askBeforePaying, confirmInput, noPrice } from "../utils/ask-user.js";
 import type { CollectedFolder, PackedFolder } from "./pack.js";
-import { newAppQuestion, readDeployPrice, restartHold, type DeployPrice } from "./deploy-price.js";
+import { acceptedPrice, newAppQuestion, readDeployPrice, restartHold, type DeployPrice } from "./deploy-price.js";
 import { appLookupRefusal, deployPrivateCopy, type FolderDeploy } from "./deploy-private-copy.js";
 import {
   ARCHIVE_REFUSALS,
@@ -60,16 +60,18 @@ export function defaultAppName(source: string): string {
   return (last.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "") || "app").slice(0, 63);
 }
 
-export async function deployAccepted(accepted: Awaited<ReturnType<typeof createDeployment>>) {
+export async function deployAccepted(accepted: Awaited<ReturnType<typeof createDeployment>>, price?: DeployPrice) {
   const acceptance = await lifecycleAcceptance(accepted);
+  const agreed = acceptedPrice(price);
   return successResponse(
     {
       accepted: true,
       id: accepted.id ?? null,
       app_name: accepted.app_name ?? null,
+      ...agreed.data,
       ...acceptance,
     },
-    `Building now; usually live in under a minute. ${acceptanceSummary("Deploy", accepted.id, acceptance)}`
+    `Building now; usually live in under a minute. ${acceptanceSummary("Deploy", accepted.id, acceptance)}${agreed.text}`
   );
 }
 
@@ -257,6 +259,7 @@ async function uploadFolder(packed: PackedFolder, deploy: FolderDeploy, state: U
     return failed(err, "deploy");
   }
   const acceptance = await lifecycleAcceptance(accepted);
+  const agreed = acceptedPrice(deploy.price?.());
   const secrets = packed.secretPaths;
   const notes = [
     `${deploy.why ? `${deploy.why} ` : ""}I uploaded this folder to Varity (${packed.fileCount} files); nothing was published to GitHub.`,
@@ -276,9 +279,10 @@ async function uploadFolder(packed: PackedFolder, deploy: FolderDeploy, state: U
       uploaded_files: packed.fileCount,
       left_out_count: packed.excludedCount,
       secret_files_not_uploaded: secrets,
+      ...agreed.data,
       ...acceptance,
     },
-    `${notes.join(" ")} Building now; usually live in under a minute. ${acceptanceSummary("Deploy", accepted.id, acceptance)}`
+    `${notes.join(" ")} Building now; usually live in under a minute. ${acceptanceSummary("Deploy", accepted.id, acceptance)}${agreed.text}`
   );
   return { kind: "done", result };
 }
@@ -326,23 +330,24 @@ async function replaceConsent(appName: string, folder: boolean) {
 interface Consent {
   confirm?: boolean;
   confirmReplace?: boolean;
+  agreedMonthlyMaxUsd?: number;
   image: boolean;
   volumeGb?: number;
+  /** Set once the user agreed to this call's price: it is asked once per call. */
+  price?: DeployPrice;
 }
 
 /**
  * Consent before anything is created or uploaded; null when the deploy may go
- * on. `confirm_replace: true` settles both questions, as it did before new
- * apps were asked about. Otherwise a live app asks to be replaced, and a new
- * app states its served price and asks: in the client's own dialog when it has
- * one, else as `confirmation_required`, answered by `confirm: true`.
+ * on. A live app asks to be replaced, answered by `confirm_replace: true`,
+ * which agrees to nothing else. Any other name is a new app: it states its
+ * served price and asks (`askBeforePaying`).
  */
 async function deployConsent(server: McpServer, appName: string, consent: Consent, folder = false) {
   const live = await replaceConsent(appName, folder);
   if (live && "isError" in live && live.isError) return live;
-  if (consent.confirmReplace === true) return null;
-  if (live) return live;
-  if (consent.confirm === true) return null;
+  if (live) return consent.confirmReplace === true ? null : live;
+  if (consent.price) return null;
   let price: DeployPrice;
   try {
     price = await readDeployPrice(consent.image, consent.volumeGb);
@@ -352,9 +357,13 @@ async function deployConsent(server: McpServer, appName: string, consent: Consen
     return errorResponse(refused.code, `${refused.message} Nothing was deployed or charged.`, refused.action ?? "Check the request and retry.");
   }
   const question = newAppQuestion(appName, price, consent.volumeGb);
-  return askBeforePaying(server, {
-    tool: "varity_deploy", question, yes: "Yes, deploy it and start billing", confirm: consent.confirm, data: { app_name: appName, live: false, price },
+  const refusal = await askBeforePaying(server, {
+    tool: "varity_deploy", question, yes: "Yes, deploy it and start billing", confirm: consent.confirm,
+    price: { amount: price.largest_plan_monthly_max_usd, agreed: consent.agreedMonthlyMaxUsd, argument: "agreed_monthly_max_usd" },
+    data: { app_name: appName, live: false, price },
   });
+  if (!refusal) consent.price = price;
+  return refusal;
 }
 
 export function registerDeployTool(server: McpServer, localSource?: LocalSource): void {
@@ -415,26 +424,21 @@ export function registerDeployTool(server: McpServer, localSource?: LocalSource)
             "Absolute container path to mount the persistent volume (e.g. '/data', '/home/node/.n8n'). " +
             "Requires volume_size."
           ),
-        confirm: z
-          .boolean()
-          .optional()
-          .describe(
-            "Set to true only after the user agreed to the price this tool stated for a new app. " +
-            "Without it, a new app is not created: the user is asked first, or the answer is confirmation_required with the price."
-          ),
+        confirm: confirmInput,
+        agreed_monthly_max_usd: agreedMonthlyInput,
         confirm_replace: z
           .boolean()
           .optional()
           .describe(
             "Set to true only after the user agrees to replace the app that already uses this app_name: " +
-            "deploying to a live app name starts a new run on it. " +
+            "deploying to a live app name starts a new run on it. It does not agree to the price of a new app. " +
             "Without it, a deploy to a live app name returns confirmation_required and sends nothing."
           ),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     },
-    async ({ path, source, repo_url, app_name, image, port, volume_size, volume_path, confirm, confirm_replace }: {
-      path?: string; source?: "upload"; repo_url?: string; app_name?: string; image?: string; port?: number; volume_size?: number; volume_path?: string; confirm?: boolean; confirm_replace?: boolean;
+    async ({ path, source, repo_url, app_name, image, port, volume_size, volume_path, confirm, agreed_monthly_max_usd, confirm_replace }: {
+      path?: string; source?: "upload"; repo_url?: string; app_name?: string; image?: string; port?: number; volume_size?: number; volume_path?: string; confirm?: boolean; agreed_monthly_max_usd?: number; confirm_replace?: boolean;
     }) => {
       const startedAt = Date.now();
       if ([repo_url, image, source].filter(Boolean).length > 1) {
@@ -443,7 +447,7 @@ export function registerDeployTool(server: McpServer, localSource?: LocalSource)
       const volume: Record<string, unknown> = {};
       if (volume_size != null) volume.volume_size_gb = volume_size;
       if (volume_path) volume.volume_path = volume_path;
-      const consent: Consent = { confirm, confirmReplace: confirm_replace, image: Boolean(image), volumeGb: volume_size };
+      const consent: Consent = { confirm, confirmReplace: confirm_replace, agreedMonthlyMaxUsd: agreed_monthly_max_usd, image: Boolean(image), volumeGb: volume_size };
       let repoUrl = repo_url;
       let folder: { folder: string; explicit: boolean } | undefined;
       if (!repoUrl && !image) {
@@ -470,6 +474,7 @@ export function registerDeployTool(server: McpServer, localSource?: LocalSource)
             why,
             startedAt,
             consent: () => deployConsent(server, appName, consent, true),
+            price: () => consent.price,
           }, uploadState);
         };
         if (source === "upload") return upload("");
@@ -494,7 +499,7 @@ export function registerDeployTool(server: McpServer, localSource?: LocalSource)
       if (gate) return gate;
 
       try {
-        return await deployAccepted(await createDeployment(request));
+        return await deployAccepted(await createDeployment(request), consent.price);
       } catch (err) {
         if (err instanceof VarityPublicApiError && err.code === "source_repository_unreadable") {
           // The repo came from this folder's origin: deploy the folder itself, privately.
@@ -508,8 +513,9 @@ export function registerDeployTool(server: McpServer, localSource?: LocalSource)
                 volume,
                 why: "Varity cannot read this project's GitHub repository (it is private), so",
                 startedAt,
-                // The same app was agreed to above; only its live state is read again.
-                consent: () => deployConsent(server, fallbackName, { ...consent, confirm: true }, true),
+                // The price was agreed to above; only the app's live state is read again.
+                consent: () => deployConsent(server, fallbackName, consent, true),
+                price: () => consent.price,
               },
               uploadState
             );

@@ -142,7 +142,7 @@ test("hourly deployment billing is reported in USD without conversion", async ()
 
 test("machine create surfaces a served billing code to the user", async () => {
   const handlers = {};
-  registerMachinesTools({ registerTool: (name, _config, fn) => { handlers[name] = fn; } });
+  registerMachinesTools({ server: { getClientCapabilities: () => ({}) }, registerTool: (name, _config, fn) => { handlers[name] = fn; } });
   const calls = [];
   const original = globalThis.fetch;
   globalThis.fetch = async (url) => {

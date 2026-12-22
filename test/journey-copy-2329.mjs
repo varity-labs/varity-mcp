@@ -22,6 +22,7 @@ delete process.env.VARITY_API_KEY;
 const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
 const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
 const { createVarityServer } = await import("../dist/server.js");
+const { DEPLOY_PRICE } = await import("./fixtures/priced-deploy.mjs");
 
 const CHAT_AND_BUILD = "https://developer.store.varity.so/dashboard/ai-gateway?tab=chat&mode=build";
 const NO_FOLDER_YET = "Varity can't take a folder from this computer yet";
@@ -44,7 +45,7 @@ async function call(name, args, routes, shared) {
     const { pathname, search } = new URL(url);
     // The app lookup a folder deploy sends first (PLAN-W2) exists whatever the upload and hosted flags say: no such app is the producer's own deployment_not_found (gateway public-api.ts:1645-1650).
     const lookup = (init?.method ?? "GET") === "GET" && /^\/api\/deployments\/(?!runs\/)[^/]+$/.test(pathname) ? [404, { code: "deployment_not_found", message: "Deployment not found." }] : undefined;
-    const [status, body] = routes[`${init?.method ?? "GET"} ${pathname}${search}`] ?? routes[`${init?.method ?? "GET"} ${pathname}`] ?? lookup ?? [404, { code: "not_found" }];
+    const [status, body] = routes[`${init?.method ?? "GET"} ${pathname}${search}`] ?? routes[`${init?.method ?? "GET"} ${pathname}`] ?? lookup ?? (pathname === "/api/pricing" ? DEPLOY_PRICE : undefined) ?? [404, { code: "not_found" }];
     return { ok: status >= 200 && status < 300, status, json: async () => body };
   };
   try {
