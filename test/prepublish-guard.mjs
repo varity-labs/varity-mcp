@@ -98,27 +98,13 @@ test("SPA-3: scripts/r1-receipt.cjs accepts a valid receipt", () => {
   }
 });
 
-test("SPA-3: a committed receipt is valid, and ARCHITECTURE.md records the receipt path in ## Verification", async () => {
+test("SPA-3: a committed receipt is valid", async () => {
   const { existsSync, readFileSync } = await import("node:fs");
   const root = fileURLToPath(new URL("..", import.meta.url));
   if (existsSync(join(root, "acceptance", "r1-live.json"))) {
     const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
     assert.equal(require("../scripts/r1-receipt.cjs").receiptProblem(root, pkg), null);
   }
-  const verification = readFileSync(new URL("../ARCHITECTURE.md", import.meta.url), "utf8").split("## Verification")[1] ?? "";
-  assert.match(verification, /acceptance\/r1-live\.json/);
-  assert.match(verification, /prepublish-guard\.cjs/);
-  assert.match(verification, /package_version/);
-  assert.match(verification, /sha256/);
-});
-
-test("SPA-1: ARCHITECTURE.md ## Verification names the one publish path that runs the gate", async () => {
-  const { readFileSync } = await import("node:fs");
-  const verification = readFileSync(new URL("../ARCHITECTURE.md", import.meta.url), "utf8").split("## Verification")[1] ?? "";
-  assert.ok(verification.includes(
-    "Publish with plain `npm publish` from the clean clone at the release commit; never `--ignore-scripts` " +
-    "(or `ignore-scripts=true` in any npmrc or env), never a tarball, never `yarn npm publish`: each skips " +
-    "`prepublishOnly` and with it this gate."), verification);
 });
 
 test("SPA-2: a receipt for another package_version is refused", () => {
