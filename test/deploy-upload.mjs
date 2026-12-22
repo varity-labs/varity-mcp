@@ -23,6 +23,7 @@ process.env.VARITY_DEPLOY_KEY = "deploy-key";
 const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
 const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
 const { createVarityServer } = await import("../dist/server.js");
+const { DEPLOY_PRICE, PRICE_READ, withoutPriceReads } = await import("./fixtures/priced-deploy.mjs");
 
 const SECRET_VALUE = "sk_live_DO_NOT_LEAK_7f3a";
 const RUN_ID = "19c9f0b2-5ffa-4391-a096-dd964787f929";
@@ -79,7 +80,7 @@ function stubGateway(routes) {
     calls.push({ route, origin: parsed.origin, headers: init.headers, body, raw: raw instanceof Uint8Array ? Buffer.from(raw) : undefined });
     // The app lookup a folder deploy sends first (PLAN-W2) exists whatever the upload and hosted flags say: no such app is the producer's own deployment_not_found (gateway public-api.ts:1645-1650).
     const lookup = /^GET \/api\/deployments\/(?!runs\/|sources)[^/]+$/.test(route) ? [[404, { code: "deployment_not_found", message: "Deployment not found." }]] : undefined;
-    const queue = routes[route] ?? lookup ?? [[404, { code: "not_found", message: "Not found" }]];
+    const queue = routes[route] ?? lookup ?? (route === PRICE_READ ? [DEPLOY_PRICE] : undefined) ?? [[404, { code: "not_found", message: "Not found" }]];
     const index = Math.min(used[route] ?? 0, queue.length - 1);
     used[route] = (used[route] ?? 0) + 1;
     const [status, payload] = queue[index];
@@ -98,7 +99,7 @@ async function callTool(routes, args, toolset, credentialProvider) {
   const client = new Client({ name: "u6-test", version: "1" });
   await client.connect(clientSide);
   try {
-    const result = await client.callTool({ name: "varity_deploy", arguments: args });
+    const result = await client.callTool({ name: "varity_deploy", arguments: { confirm: true, ...args } });
     const text = result.content[0].text;
     return { text, out: JSON.parse(text), calls: stub.calls };
   } finally {
@@ -148,7 +149,7 @@ test("a folder with no GitHub repo is uploaded privately and deployed, secrets k
     const { out, text, calls } = await callTool({ [SOURCES]: [SLOT()], [PUT]: [SEALED], [CREATE]: [ACCEPTED] }, { path: dir });
     assert.equal(out.success, true, text);
     // mcp#111: the consent lookup runs before any upload.
-    assert.deepEqual(calls.slice(0, 4).map((call) => call.route), [
+    assert.deepEqual(withoutPriceReads(calls).slice(0, 4).map((call) => call.route), [
       "GET /api/deployments/my-site",
       SOURCES,
       PUT,
@@ -240,7 +241,7 @@ for (const [label, refusal] of [
       assert.match(out.error.suggestion, /varity_list_templates/);
       assert.match(out.error.suggestion, /ask first/);
       // R1 M3: the private-copy route is asked next (after the app lookup, PLAN-W2); off too (404 here), so nothing was created.
-      assert.deepEqual(calls.map((call) => call.route), ["GET /api/deployments/my-site", SOURCES, "GET /api/deployments/my-site", "POST /api/github/hosted-repositories"], "no upload and no create");
+      assert.deepEqual(withoutPriceReads(calls).map((call) => call.route), ["GET /api/deployments/my-site", SOURCES, "GET /api/deployments/my-site", "POST /api/github/hosted-repositories"], "no upload and no create");
     } finally {
       cleanup();
     }
@@ -326,9 +327,9 @@ test("J-14: once an upload worked, an explicit private repo_url offers the folde
   await client.connect(clientSide);
   let out;
   try {
-    const first = JSON.parse((await client.callTool({ name: "varity_deploy", arguments: { path: dir } })).content[0].text);
+    const first = JSON.parse((await client.callTool({ name: "varity_deploy", arguments: { path: dir, confirm: true } })).content[0].text);
     assert.equal(first.success, true);
-    out = JSON.parse((await client.callTool({ name: "varity_deploy", arguments: { repo_url: "https://github.com/acme/secret-app" } })).content[0].text);
+    out = JSON.parse((await client.callTool({ name: "varity_deploy", arguments: { repo_url: "https://github.com/acme/secret-app", confirm: true } })).content[0].text);
   } finally {
     await client.close();
     stub.restore();
@@ -406,7 +407,7 @@ test("the key is never sent to an upload_url outside the gateway API", async () 
     slot[1] = { ...slot[1], upload_url: "https://elsewhere.test/put" };
     const { out, calls } = await callTool({ [SOURCES]: [slot] }, { path: dir });
     assert.equal(out.success, false);
-    assert.deepEqual(calls.map((call) => call.route), ["GET /api/deployments/my-site", SOURCES]);
+    assert.deepEqual(withoutPriceReads(calls).map((call) => call.route), ["GET /api/deployments/my-site", SOURCES]);
   } finally {
     cleanup();
   }

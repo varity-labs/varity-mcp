@@ -17,6 +17,8 @@ import {
   type PublicRunAcceptance,
 } from "../utils/public-api.js";
 import { acceptanceSummary, checkStatusAction, lifecycleAcceptance, startUnconfirmed } from "../utils/lifecycle-acceptance.js";
+import { withProgress } from "../utils/progress.js";
+import { acceptedPrice, type DeployPrice } from "./deploy-price.js";
 import type { CollectedFolder } from "./pack.js";
 
 /**
@@ -56,11 +58,14 @@ export const PRIVATE_COPY_LIMITS = {
   pacedWindows: 3,
   /** Paced waits per send (#1099 SP30-2): the create, and each commit attempt (its one resend has its own); each resend counts toward the per-actor change limit. */
   maxPacedWaits: 3,
-  /** No commit starts after this (claude.ai cuts a tool call at 240 s). */
+  /** No commit starts after this. Like the two deadlines below, it does not count the time the user took to answer the price question. */
   commitDeadlineMs: 170_000,
   /** No deploy starts after this. */
   deployDeadlineMs: 200_000,
-  /** No request runs past this: each one's timeout is cut to what is left (claude.ai's 240 s, less a margin). */
+  /**
+   * No request runs past this: each one's timeout is cut to what is left. claude.ai cuts a tool call at 240 s; this
+   * server shows no price question there, so the whole call ends in time. Where it does, the call may last longer by the answer.
+   */
   hardDeadlineMs: 230_000,
   /**
    * The source revision starts only with this much left before the hard deadline: the gateway's own
@@ -81,10 +86,12 @@ export interface FolderDeploy {
   volume: Record<string, unknown>;
   /** The lead-in sentence ("This project has no GitHub repository, so"), or "". */
   why: string;
-  /** `Date.now()` when the tool call began; every deadline counts from it. */
+  /** `Date.now()` when the tool call began, plus the time the user took to answer; every deadline counts from it. */
   startedAt: number;
-  /** mcp#111: runs after the folder is read (and packed) and before anything is sent. */
+  /** The price and replacement consent: runs after the folder is read (and packed) and before anything is sent. */
   consent?: () => Promise<ToolResult | null>;
+  /** The price the user agreed to for a new app; undefined when a live app is replaced. */
+  price?: () => DeployPrice | undefined;
 }
 
 /** The one wait of a paced run (PLAN-2.3.30 §2.11); tests replace it to advance a fake clock. */
@@ -514,7 +521,12 @@ export async function deployPrivateCopy(collected: CollectedFolder, deploy: Fold
   // the app up (deployTarget refuses everything but a served not-found).
   const consent = deploy.consent ? await deploy.consent() : null;
   if (consent) return consent;
+  return withProgress("Saving your folder and starting the deploy.", () => saveAndDeploy(collected, commits, deploy));
+}
 
+/** The requests of a private-copy deploy, after its caps and its consent: save the folder, then update or create the app. */
+async function saveAndDeploy(collected: CollectedFolder, commits: HostedChangeFile[][], deploy: FolderDeploy): Promise<ToolResult | null> {
+  const limits = PRIVATE_COPY_LIMITS;
   const target = await deployTarget(deploy);
   if (!("kind" in target)) return target;
 
@@ -582,10 +594,11 @@ export async function deployPrivateCopy(collected: CollectedFolder, deploy: Fold
     return errorResponse("DEPLOY_FAILED", "Varity saved this folder, but the deploy was not started.", AGAIN);
   }
   const acceptance = await lifecycleAcceptance(accepted, timeoutBefore(deploy.startedAt + limits.hardDeadlineMs));
+  const agreed = acceptedPrice(deploy.price?.());
   return successResponse(
-    { accepted: true, id: accepted.id ?? null, app_name: accepted.app_name ?? null, ...savedData, ...acceptance },
+    { accepted: true, id: accepted.id ?? null, app_name: accepted.app_name ?? null, ...savedData, ...agreed.data, ...acceptance },
     `${lead}Varity saved a private copy of this folder (${saved}) and is building it. ` +
       (secrets.length > 0 ? "Give the app its settings with varity_set_env. " : "") +
-      acceptanceSummary("Deploy", accepted.id, acceptance)
+      acceptanceSummary("Deploy", accepted.id, acceptance) + agreed.text
   );
 }

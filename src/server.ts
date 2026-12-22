@@ -43,15 +43,36 @@ export function strictToolInputs(server: McpServer): void {
   };
 }
 
+/** The last argument the SDK gives a tool callback. */
+type RequestExtra = {
+  signal?: AbortSignal;
+  _meta?: { progressToken?: string | number };
+  sendNotification?: (notification: {
+    method: "notifications/progress";
+    params: { progressToken: string | number; progress: number; message: string };
+  }) => Promise<void>;
+};
+
 /**
  * Every tool callback runs inside its server's call context, so the public
  * client reads this server's credential and client identity even when many
- * servers share one process (IF-SERVER-FACTORY).
+ * servers share one process (IF-SERVER-FACTORY), and the consent dialog and
+ * the paid requests see when the client has ended the call.
  */
 function bindCallContext(server: McpServer, context: CallContext): void {
   const register = server.registerTool.bind(server) as (...args: unknown[]) => unknown;
   (server as { registerTool: unknown }).registerTool = (name: string, config: unknown, cb: (...args: unknown[]) => unknown) =>
-    register(name, config, (...args: unknown[]) => runInCallContext(context, () => cb(...args)));
+    register(name, config, (...args: unknown[]) => {
+      // `extra.signal` aborts when the client ends the call; a progress token means the client wants progress.
+      const extra = args.at(-1) as RequestExtra | undefined;
+      const progressToken = extra?._meta?.progressToken;
+      const startedAt = Date.now();
+      const progress = progressToken === undefined || !extra?.sendNotification ? undefined : (message: string) =>
+        extra.sendNotification!({
+          method: "notifications/progress", params: { progressToken, progress: (Date.now() - startedAt) / 1000, message },
+        });
+      return runInCallContext({ ...context, signal: extra?.signal, progress }, () => cb(...args));
+    });
 }
 
 export interface VarityServerOptions {

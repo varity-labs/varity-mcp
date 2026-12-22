@@ -119,7 +119,7 @@ test("results: folder-deploy and delete answers name no other host and carry no 
         const [status, body] = routes[`${init?.method ?? "GET"} ${new URL(url).pathname}`] ?? [404, { code: "not_found", message: "Not found" }];
         return { ok: status >= 200 && status < 300, status, headers: { get: () => null }, json: async () => body };
       };
-      const result = await client.callTool({ name, arguments: args });
+      const result = await client.callTool({ name, arguments: name === "varity_deploy" ? { confirm: true, ...args } : args });
       const text = JSON.stringify(result);
       assert.doesNotMatch(text, OTHER_HOSTS, `${name} ${JSON.stringify(args)}`);
       assert.doesNotMatch(text, NEVER_RULE, `${name} ${JSON.stringify(args)}`);

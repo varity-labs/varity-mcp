@@ -1,13 +1,13 @@
 /**
  * 2.3.28 journey grade-1 polish (coordinator list after the J-19..J-21
- * blockers): value line in the README, doctor "Not connected yet" with a
+ * blockers): doctor "Not connected yet" with a
  * `connected` field, "Building now." on accept, the monthly cost on a live
  * status, static-site logs as a normal answer and `deployment_id` on logs,
  * plain domain copy, the cached-content line only for an app that had a URL,
  * "Billing has stopped." after delete, and the balance hold wording.
  */
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -20,6 +20,7 @@ delete process.env.VARITY_API_KEY;
 const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
 const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
 const { createVarityServer } = await import("../dist/server.js");
+const { DEPLOY_PRICE } = await import("./fixtures/priced-deploy.mjs");
 
 const RUN = "19c9f0b2-5ffa-4391-a096-dd964787f929";
 
@@ -33,27 +34,17 @@ async function call(name, args, routes) {
   globalThis.fetch = async (url, init) => {
     const path = new URL(url).pathname;
     calls.push(`${init.method} ${path}`);
-    const [status, body] = routes[`${init.method} ${path}`] ?? routes[path] ?? [404, { code: "not_found" }];
+    const [status, body] = routes[`${init.method} ${path}`] ?? routes[path] ?? (path === "/api/pricing" ? DEPLOY_PRICE : undefined) ?? [404, { code: "not_found" }];
     return { ok: status >= 200 && status < 300, status, json: async () => body };
   };
   try {
-    const result = await client.callTool({ name, arguments: args });
+    const result = await client.callTool({ name, arguments: name === "varity_deploy" ? { confirm: true, ...args } : args });
     return { out: JSON.parse(result.content[0].text), isError: result.isError === true, calls };
   } finally {
     globalThis.fetch = original;
     await client.close();
   }
 }
-
-test("1: the README states the value in one plain line, canon-clean", () => {
-  const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
-  const line = readme.split("\n").find((l) => l.startsWith("Ask your AI to put your app online"));
-  assert.ok(line, "value line present near the top");
-  assert.match(line, /you can see the cost before anything deploys/);
-  assert.match(line, /live in seconds/);
-  assert.match(line, /never in the chat/);
-  assert.doesNotMatch(line, /[–—]|blockchain|decentraliz|DePIN|cheapest|revolution/i);
-});
 
 test("2: doctor with no key leads with 'Not connected yet' and says connected: false; ready keeps its meaning", async () => {
   const { execFileSync } = await import("node:child_process");

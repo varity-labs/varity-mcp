@@ -43,7 +43,7 @@ function project(files) {
  */
 async function run(name, args, routes, { roots = [WORKSPACE], elicit } = {}) {
   // set_env reads the app first (J-19); a running app unless the test says otherwise.
-  routes = { "GET /api/deployments/shop": [200, { deployment: { id: "shop", runtime: "dynamic", status: "live" } }], ...routes };
+  routes = { "GET /api/deployments/shop": [200, { deployment: { id: "shop", runtime: "dynamic", status: "live", billing: { fixed_monthly_cost_usd: 7, billing_basis: "paid" } } }], ...routes };
   const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();
   await createVarityServer().connect(serverSide);
   const capabilities = { ...(roots ? { roots: {} } : {}), ...(elicit ? { elicitation: {} } : {}) };
@@ -76,6 +76,11 @@ async function run(name, args, routes, { roots = [WORKSPACE], elicit } = {}) {
   }
 }
 
+/** What a restart of the $7.00 stub app holds and when it is released. */
+const RESTART =
+  "Your app restarts to use the new settings. While an app runs, Varity holds one month's maximum of its price from the account balance ($7.00 for this app). " +
+  "The new run normally shares that hold, so nothing more is held; in the last two hours of a month (UTC) it can hold another $7.00 until that month is billed. " +
+  "What was not used is released when billing next settles, usually within 20 minutes after the app stops.";
 const ACCEPTED = [202, { id: "d1", status: "redeploying", run_id: "run-1", env: { keys: ["API_KEY", "OTHER"], count: 2 } }];
 const ENV_TEXT = `# settings\nexport API_KEY=${SECRET}\nOTHER="${OTHER.replace(/"/g, '\\"')}"\nUNUSED=nope\n`;
 
@@ -96,7 +101,7 @@ test("one PATCH with all requested keys, merge only, says the app restarts; valu
   assert.deepEqual(patches[0].body, { env: { API_KEY: SECRET, OTHER } }, "only the named keys, no replace");
   assert.equal(result.out.success, true);
   assert.equal(result.out.data.count, 2);
-  assert.match(result.out.message, /Your app restarts to use the new settings\. Restarting may temporarily hold additional balance until billing settles\./);
+  assert.ok(result.out.message.includes(RESTART), result.out.message);
   assertNoValues(result);
 });
 
@@ -231,9 +236,8 @@ test("PLUGIN-S4: the description asks consent for the names, the restart and the
     assert.match(sentence, /restart/, sentence);
     assert.match(sentence, /hold/, sentence);
   }
-  assert.match(tool.description, /restarting may temporarily hold additional balance until billing settles/);
-  assert.doesNotMatch(tool.description, /holds (one more|another) month|restarting never holds|no (extra|additional) (balance )?hold|usually within 20 minutes/i);
-  assert.match(tool.inputSchema.properties.confirm.description, /possible additional hold/);
+  assert.match(tool.description, /the question states the amount Varity holds for the app and when it is released/);
+  assert.match(tool.inputSchema.properties.confirm.description, /balance hold/);
 });
 
 const TEMPLATE = {
@@ -284,8 +288,15 @@ test("the user confirms key names and the app before anything is sent", async ()
   const declined = await run("varity_set_env", args, routes, { elicit: { action: "decline" } });
   assert.equal(declined.out.error.code, "ENV_NOT_CONFIRMED");
   assert.equal(declined.calls.filter((call) => call.method !== "GET").length, 0, "decline: nothing sent");
-  assert.deepEqual(declined.asked, ["Set API_KEY, OTHER on shop? Your app restarts to use the new settings. Restarting may temporarily hold additional balance until billing settles."]);
+  assert.deepEqual(declined.asked, [`Set API_KEY, OTHER on shop? ${RESTART}`]);
   assertNoValues(declined);
+
+  const cancelled = await run("varity_set_env", { ...args, confirm: true }, routes, { elicit: { action: "cancel" } });
+  assert.equal(cancelled.out.error.code, "QUESTION_NOT_ANSWERED", "a client cancels by itself when nobody is there: that is not a refusal");
+  assert.match(cancelled.out.error.suggestion, /confirm: true does not replace the question .* normal session, or in the Varity dashboard at https:\/\/developer\.store\.varity\.so\/dashboard\.$/);
+  assert.doesNotMatch(cancelled.raw, /call this tool again with the same arguments/);
+  assert.equal(cancelled.calls.filter((call) => call.method !== "GET").length, 0);
+  assertNoValues(cancelled);
 
   const accepted = await run("varity_set_env", args, routes, { elicit: { action: "accept", content: { confirm: true } } });
   assert.equal(accepted.out.success, true);
@@ -294,7 +305,7 @@ test("the user confirms key names and the app before anything is sent", async ()
   const unconfirmed = await run("varity_set_env", { ...args, confirm: undefined }, routes);
   assert.equal(unconfirmed.out.data.confirmation_required, true);
   assert.equal(unconfirmed.out.data.sent, false);
-  assert.match(unconfirmed.out.message, /^Set API_KEY, OTHER on shop\? Your app restarts to use the new settings\. Restarting may temporarily hold additional balance until billing settles\. Nothing has been sent yet\./);
+  assert.ok(unconfirmed.out.message.startsWith(`Set API_KEY, OTHER on shop? ${RESTART} Nothing has been sent yet.`), unconfirmed.out.message);
   assert.equal(unconfirmed.calls.filter((call) => call.method !== "GET").length, 0, "no elicitation and no confirm: nothing sent");
   assertNoValues(unconfirmed);
 });
@@ -311,14 +322,22 @@ test("J-19: a static site is told plainly it has no settings; nothing is asked o
   assertNoValues(result);
 });
 
-test("J-19: for a running app the confirm question carries the restart cost note", async () => {
+test("J-19, ux402 finding 12: the confirm question states the held amount from the app's served price and when it is released", async () => {
   const dir = project({ ".env": ENV_TEXT });
   const result = await run("varity_set_env", { deployment: "shop", path: dir, keys: ["API_KEY"] }, {
     "PATCH /api/deployments/shop/env": ACCEPTED,
   }, { elicit: { action: "accept", content: { confirm: true } } });
   assert.equal(result.out.success, true);
   assert.equal(result.asked.length, 1);
-  assert.match(result.asked[0], /Restarting may temporarily hold additional balance until billing settles/);
+  assert.ok(result.asked[0].endsWith(RESTART), result.asked[0]);
+
+  const hold = async (deployment) => (await run("varity_set_env", { deployment: "shop", path: dir, keys: ["API_KEY"], confirm: undefined }, {
+    "GET /api/deployments/shop": [200, { deployment: { id: "shop", runtime: "dynamic", ...deployment } }],
+  })).out.message;
+  assert.match(await hold({ billing: { fixed_monthly_cost_usd: 7, billing_basis: "free_allowance" } }), /It is free on this account, so nothing is held/);
+  const unread = await hold({ billing: null });
+  assert.match(unread, /holds one month's maximum of its price/);
+  assert.doesNotMatch(unread, /\$/, "no amount is made up when none is served");
 });
 
 test("J-19: a gateway 409 refusal is mapped to plain words with no 'retry later'", async () => {

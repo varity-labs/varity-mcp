@@ -3,6 +3,7 @@ import { access, readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { successResponse, errorResponse } from "../utils/responses.js";
+import { PLAIN_HTML, plainHtmlPage } from "../utils/plain-html.js";
 import { execCLI } from "../utils/cli-bridge.js";
 import { stripAnsi } from "../utils/ansi.js";
 
@@ -183,10 +184,16 @@ export function registerBuildTool(server: McpServer): void {
             );
           } catch { /* not found, try next */ }
         }
+        if (await plainHtmlPage(cwd)) {
+          return successResponse(
+            { deployable_output: true, framework: "static", build_needed: false },
+            `${PLAIN_HTML} No build step is needed. Use varity_deploy with path "${resolve(cwd)}" to put it online.`
+          );
+        }
         return errorResponse(
           "NO_PACKAGE_JSON",
           `No package.json found in: ${cwd}`,
-          "Ensure you are in a project directory with a package.json file."
+          "Check the path is the project's own folder. varity_build builds Node projects; a folder of plain HTML files needs an index.html and no build."
         );
       }
 

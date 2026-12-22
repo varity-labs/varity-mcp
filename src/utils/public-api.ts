@@ -29,6 +29,10 @@ export interface CallContext {
   transport: "stdio" | "streamable_http";
   /** The MCP client's `initialize` identity. */
   clientInfo: () => { name?: string; version?: string } | undefined;
+  /** Aborts when the client cancels or times out the tool call; absent outside a client's call. */
+  signal?: AbortSignal;
+  /** Sends one MCP progress message; absent when the client gave no progress token. */
+  progress?: (message: string) => Promise<void>;
 }
 
 const callContext = new AsyncLocalStorage<CallContext>();
@@ -57,6 +61,11 @@ export async function currentCredential(): Promise<string | null> {
 export function isRemoteCall(): boolean {
   return currentCall().transport === "streamable_http";
 }
+
+/** Aborts when the client has ended the current tool call. */
+export const callSignal = (): AbortSignal | undefined => currentCall().signal;
+/** Sends progress of the current tool call; see `withProgress`. */
+export const callProgress = (): CallContext["progress"] => currentCall().progress;
 
 /** A bounded, low-cardinality token: no spaces, parentheses, separators or private text. */
 function uaToken(value: string | undefined): string {
@@ -345,6 +354,8 @@ export interface PublicApiRequestOptions {
   timeoutMs?: number;
   /** Extra request headers (an approval id); never the key, idempotency or content headers. */
   headers?: Record<string, string>;
+  /** Starts or changes something the user pays for: never sent once the client has ended the call. */
+  paid?: boolean;
 }
 
 /** Headers this client owns; an extra header with one of these names is dropped. */
@@ -367,6 +378,10 @@ async function sendRequest<T>(
   if (options.idempotencyKey) headers["Idempotency-Key"] = options.idempotencyKey;
   for (const [name, value] of Object.entries(options.headers ?? {})) {
     if (!RESERVED_HEADERS.has(name.toLowerCase())) headers[name] = value;
+  }
+  // Checked here, after the last wait before the request: nobody sees its answer, so a retry would pay twice.
+  if (options.paid && callSignal()?.aborted) {
+    throw new VarityPublicApiError("The client ended this call, so this request was not sent.", "CALL_ENDED");
   }
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), options.timeoutMs ?? PUBLIC_API_GET_TIMEOUT_MS);
@@ -503,7 +518,7 @@ async function idempotentCreate<T>(path: string, body: unknown, keyPrefix: strin
   const idempotencyKey = `${keyPrefix}:${randomUUID()}`;
   const startedAt = Date.now();
   try {
-    return await publicApiRequest<T>("POST", path, { body, idempotencyKey, timeoutMs });
+    return await publicApiRequest<T>("POST", path, { body, idempotencyKey, timeoutMs, paid: true });
   } catch (err) {
     if (!(err instanceof VarityPublicApiError && err.status === 504 && err.code === "deploy_acceptance_unconfirmed")) {
       throw err;
@@ -516,6 +531,7 @@ async function idempotentCreate<T>(path: string, body: unknown, keyPrefix: strin
       body,
       idempotencyKey: typeof served === "string" && served ? served : idempotencyKey,
       timeoutMs: left,
+      paid: true,
     });
   }
 }
@@ -716,6 +732,7 @@ export async function deploySourceRevision(
   timeoutMs: number
 ): Promise<PublicRunAcceptance> {
   return publicApiRequest("POST", deploymentPath(deployment, "/source-revision"), {
+    paid: true,
     body: { commit },
     idempotencyKey,
     headers: { "X-Varity-Approval-Id": approvalId },
@@ -774,7 +791,7 @@ export async function updateDeploymentEnv(
   deployment: string,
   env: Record<string, string>
 ): Promise<PublicRunAcceptance & { env?: { keys?: string[]; count?: number } }> {
-  return publicApiRequest("PATCH", deploymentPath(deployment, "/env"), { body: { env } });
+  return publicApiRequest("PATCH", deploymentPath(deployment, "/env"), { body: { env }, paid: true });
 }
 
 /**
@@ -869,6 +886,7 @@ export async function createMachine(
   idempotencyKey: string = `mcp-machine-create:${randomUUID()}`
 ): Promise<PublicRunAcceptance> {
   return publicApiRequest<PublicRunAcceptance>("POST", "/api/machines", {
+    paid: true,
     body: request,
     idempotencyKey,
   });
@@ -893,7 +911,11 @@ export async function deleteMachine(
  * no key it stays anonymous and needs no sign-in. A rejected key is the
  * standard `invalid_api_key` refusal, never retried anonymously.
  */
-export async function getPublicProfilePricing(profile: string | undefined): Promise<Record<string, unknown>> {
-  const qs = profile ? `?profile=${encodeURIComponent(profile)}` : "";
-  return sendRequest<Record<string, unknown>>("GET", `/api/pricing${qs}`, { keyOptional: true });
+export async function getPublicProfilePricing(
+  profile: string | undefined,
+  options: { persistent_gb?: number; preset?: string } = {}
+): Promise<Record<string, unknown>> {
+  const query = new URLSearchParams();
+  for (const [name, value] of Object.entries({ profile, ...options })) if (value) query.set(name, String(value));
+  return sendRequest<Record<string, unknown>>("GET", `/api/pricing${query.size ? `?${query}` : ""}`, { keyOptional: true });
 }

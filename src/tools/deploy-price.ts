@@ -1,0 +1,108 @@
+import { getPublicProfilePricing } from "../utils/public-api.js";
+import { monthlyMaximum, usd } from "../utils/money.js";
+
+/**
+ * What a deploy or a restart costs and holds, in plain words. Every amount is
+ * read from the served price of the call; none is written here. The hold rules
+ * are billing-meter's: one month's maximum per app and month, shared by that
+ * month's runs except in the month's last two hours (`gateway_reserved_backing`),
+ * settled on a 15-minute cycle after the app stops.
+ */
+
+const RELEASED = "What was not used is released when billing next settles, usually within 20 minutes after the app stops.";
+
+export interface DeployPrice {
+  app_monthly_max_usd: number;
+  smallest_plan: string;
+  largest_plan_monthly_max_usd: number;
+  largest_plan: string;
+  /** This account's price for one more static site; absent for an image, null when not served. */
+  static_site_monthly_usd?: number | null;
+}
+
+function maximum(data: Record<string, unknown>): number {
+  if (typeof data.monthly_max_usd !== "number" || !Number.isFinite(data.monthly_max_usd)) throw new Error("no price served");
+  return data.monthly_max_usd;
+}
+
+function planName(data: Record<string, unknown>): string {
+  const name = (data.preset as { name?: unknown } | undefined)?.name;
+  if (typeof name !== "string" || !name) throw new Error("no plan served");
+  return name;
+}
+
+/** The served price of a deploy about to start; throws when it cannot be read. */
+export async function readDeployPrice(image: boolean, volumeGb: number | undefined): Promise<DeployPrice> {
+  const storage = { persistent_gb: volumeGb };
+  const [smallest, largest, site] = await Promise.all([
+    getPublicProfilePricing("web-app", storage),
+    getPublicProfilePricing("web-app", { ...storage, preset: "pro" }),
+    image ? undefined : getPublicProfilePricing("static-site"),
+  ]);
+  return {
+    app_monthly_max_usd: maximum(smallest),
+    smallest_plan: planName(smallest),
+    largest_plan_monthly_max_usd: maximum(largest),
+    largest_plan: planName(largest),
+    // Only a quote for this account is this user's price (FX-1).
+    ...(site ? { static_site_monthly_usd: site.quote_scope === "account" ? maximum(site) : null } : {}),
+  };
+}
+
+/** The price an accepted new deploy was agreed at: the answer's `price` and its sentence. Empty for a replaced app. */
+export function acceptedPrice(price: DeployPrice | undefined): { data: { price?: DeployPrice }; text: string } {
+  if (!price) return { data: {}, text: "" };
+  const site = price.static_site_monthly_usd;
+  return {
+    data: { price },
+    text:
+      ` Price: ${monthlyMaximum(price.app_monthly_max_usd)} on ${price.smallest_plan}, at most ${usd(price.largest_plan_monthly_max_usd)}/month on ${price.largest_plan}` +
+      `${typeof site === "number" ? `; as a static site ${site === 0 ? "free right now" : `${usd(site)}/month`}` : ""}.`,
+  };
+}
+
+/** When an app's billing starts, what a paid start holds and when that is released. */
+function appTerms(held: string): string {
+  return (
+    "Billing starts when the app is live and counts only the time it runs. " +
+    `When a paid deploy starts, Varity holds one month's maximum of its plan from the account balance (${held}). ${RELEASED}`
+  );
+}
+
+/** The price and terms of a template deploy, from its served catalog price. */
+export function templateTerms(monthlyUsd: number): string {
+  return `It costs ${monthlyMaximum(monthlyUsd)}. ${appTerms(usd(monthlyUsd))}`;
+}
+
+/** The question before a new app is created: the price, when billing starts, what is held and when it is released. */
+export function newAppQuestion(appName: string, price: DeployPrice, volumeGb: number | undefined): string {
+  const app =
+    `${monthlyMaximum(price.app_monthly_max_usd)} on the smallest plan (${price.smallest_plan})${volumeGb ? `, with ${volumeGb} GB of storage` : ""}. ` +
+    `Varity picks a larger plan only if the app needs one; the largest (${price.largest_plan}) is up to ${usd(price.largest_plan_monthly_max_usd)}/month.`;
+  const site = price.static_site_monthly_usd;
+  const parts = site === undefined
+    ? [`Deploy ${appName}? It costs ${app}`]
+    : [
+        `Deploy ${appName}? Varity reads the code to see what it is. An app with a server costs ${app}`,
+        site === null
+          ? "The price of a static site (files only, no server) could not be read for this account."
+          : `A static site (files only, no server) ${site === 0 ? "is free on this account right now" : `costs ${usd(site)}/month on this account`}.`,
+      ];
+  return [
+    ...parts,
+    volumeGb ? "" : "Free accounts can run one Starter app at no charge.",
+    appTerms(`${usd(price.app_monthly_max_usd)} on ${price.smallest_plan}`),
+  ].filter(Boolean).join(" ");
+}
+
+/** What a new run of an app that is already live holds, from its served `billing`. */
+export function restartHold(billing: Record<string, unknown> | null | undefined): string {
+  if (billing?.billing_basis === "free_allowance") return "It is free on this account, so nothing is held from the balance for it.";
+  const monthly = billing?.fixed_monthly_cost_usd;
+  const known = typeof monthly === "number" && Number.isFinite(monthly) && monthly > 0;
+  return (
+    `While an app runs, Varity holds one month's maximum of its price from the account balance${known ? ` (${usd(monthly)} for this app)` : ""}. ` +
+    "The new run normally shares that hold, so nothing more is held; in the last two hours of a month (UTC) it can hold " +
+    `${known ? `another ${usd(monthly)}` : "one more month's maximum"} until that month is billed. ${RELEASED}`
+  );
+}

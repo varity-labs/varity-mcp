@@ -22,6 +22,7 @@ delete process.env.VARITY_API_KEY;
 const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
 const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
 const { createVarityServer } = await import("../dist/server.js");
+const { DEPLOY_PRICE, PRICE_READ } = await import("./fixtures/priced-deploy.mjs");
 const { CHAT_AND_BUILD_URL } = await import("../dist/utils/public-api.js");
 
 const PRIVATE_COPY = /private copy/i;
@@ -68,10 +69,10 @@ test("hosted route off: folder-deploy results promise no private copy and end in
         // The app lookup a folder deploy sends first (PLAN-W2) exists whatever the upload and hosted flags say: no such app is the producer's own deployment_not_found (gateway public-api.ts:1645-1650).
         const route = `${init?.method ?? "GET"} ${new URL(url).pathname}`;
         const lookup = /^GET \/api\/deployments\/(?!runs\/)[^/]+$/.test(route) ? [404, { code: "deployment_not_found", message: "Deployment not found." }] : undefined;
-        const [status, body] = routes[route] ?? lookup ?? [404, { code: "not_found", message: "Not found" }];
+        const [status, body] = routes[route] ?? lookup ?? (route === PRICE_READ ? DEPLOY_PRICE : undefined) ?? [404, { code: "not_found", message: "Not found" }];
         return { ok: status >= 200 && status < 300, status, headers: { get: () => null }, json: async () => body };
       };
-      const result = await client.callTool({ name: "varity_deploy", arguments: args });
+      const result = await client.callTool({ name: "varity_deploy", arguments: { confirm: true, ...args } });
       const out = JSON.parse(result.content[0].text);
       assert.doesNotMatch(JSON.stringify(result), PRIVATE_COPY, JSON.stringify(args));
       assert.ok(out.error.message.includes(CHAT_AND_BUILD_URL), out.error.message);

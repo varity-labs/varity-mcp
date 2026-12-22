@@ -208,6 +208,40 @@ or release state.
   call, never derived from the request. A 504 `deploy_acceptance_unconfirmed`
   is resent exactly once with the same key; any other failure, or a second
   504, is returned unchanged.
+- No tool creates something paid without consent. `askBeforePaying`
+  (`src/utils/ask-user.ts`) is the one gate of `varity_deploy`,
+  `varity_deploy_template`, `varity_deploy_agent` and
+  `varity_machines_create`, before the first create or upload request. A client
+  that supports form elicitation always asks the user the served price, when
+  billing starts and what is held, also when the call carries `confirm: true`.
+  The user has 240 s, which the deadlines of a folder deploy do not count. A
+  tool call that the client ends (cancel or timeout) withdraws the question,
+  and `sendRequest` refuses every paid request of an ended call (`paid`: the
+  creates, the in-place update and `varity_set_env`), so a late yes sends
+  nothing; a request that was already sent is not recalled. While the question
+  is open and while a folder is sent, `withProgress` (`src/utils/progress.ts`)
+  sends MCP progress every 10 s to a client that gave a progress token, so its
+  time limit can be extended. A question that is
+  cancelled, fails or runs out of time sends nothing and
+  answers `QUESTION_NOT_ANSWERED` (also from `varity_set_env`), which names a
+  normal session or the dashboard as the way on. Any other client gets
+  `confirmation_required` with that text and sends nothing until
+  `confirm: true`, which only replaces the question there. A call may carry the
+  agreed price (`agreed_monthly_max_usd`, `agreed_hourly_usd`, and for
+  `varity_deploy` the smallest plan's `agreed_smallest_plan_usd`): a higher
+  price now is asked about again. Without a served price nothing is sent.
+- The price comes from the API each time. A new app reads `GET /api/pricing`
+  (`src/tools/deploy-price.ts`: smallest and largest plan with the asked
+  storage, and the account's static-site price for code; `deployConsent` runs
+  it where the replacement gate below runs, once per call, and the accepted
+  answer returns it as `price`). `confirm_replace: true` agrees to replace a
+  live app and to nothing else. A template uses its catalog
+  `pricing.monthlyUsd`; one question covers the price and the names of the
+  settings read from `.env`. A machine uses its own quote: `authorization_usd`
+  is both the hold and the minimum charge once the machine has started, and
+  only a delete ends billing. The hold text for a live app comes from its
+  served `billing`; `varity_set_env` and `varity_redeploy` use the same text
+  (`restartHold`).
 - `varity_deploy` refuses to replace a live app name without consent: the
   `replaceConsent` gate (after the local caps, before the first request, on the
   repo/image path and every folder path) returns `confirmation_required` and
@@ -266,7 +300,7 @@ audits. The runtime test verifies the MCP
 initialize response reports the exact package version and that retired network
 transport arguments fail closed.
 
-Release gate for the private copy (R1): A version whose tool text, instructions or README promises the private copy is published only after the gateway's hosted-repository route serves deploy keys in production (`VARITY_HOSTED_REPOS_DEPLOY_KEYS_ENABLED=true`) and its live acceptance has passed: deploy a small folder with a real deploy key, a cross-owner request answers 403, then delete the deployment and observe the copy deleted. Until then `deployPrivateCopy` answers null and the folder deploy answers `UPLOAD_UNAVAILABLE`, which contradicts the promise. `test/journey-copy-2329.mjs` (U-ADV/SP-2) refuses any "private copy" claim while this paragraph is absent. The gate is executable: `scripts/prepublish-guard.cjs` (run by `prepublishOnly`) refuses to publish when the package promises the private copy (a non-empty `FOLDER_RULE` in `dist/tools/deploy-copy.js`, stdio `SERVER_RULES` that say "private copy", or the README outside the delete tool's cleanup sentence; read statically, failing closed when the deploy copy module is missing or unreadable, or its `FOLDER_RULE` export cannot be found; a version without the promise declares `export const FOLDER_RULE = "";`) unless the committed receipt `acceptance/r1-live.json` exists with `gateway_version`, `flag` `{"name":"VARITY_HOSTED_REPOS_DEPLOY_KEYS_ENABLED","value":true}`, `observed_at` (ISO 8601) and `result` `"passed"`, written by whoever ran that live acceptance (`test/prepublish-guard.mjs`). The receipt also binds `package_version` (equal to `package.json` `version`) and `evidence` `{path, sha256}` of a redacted acceptance transcript under `acceptance/`, which is not in the package `files`. This repository is public, so the guard refuses evidence that holds a deploy key, owner id, email, bearer token or GitHub token. Turning uploads on requires a plugin re-review and release (varity-plugin#5) of the S5 copy.
+Release gate for the private copy (R1): A version whose tool text, instructions or README promises the private copy is published only after the gateway's hosted-repository route serves deploy keys in production (`VARITY_HOSTED_REPOS_DEPLOY_KEYS_ENABLED=true`) and its live acceptance has passed: deploy a small folder with a real deploy key, a cross-owner request answers 403, then delete the deployment and observe the copy deleted. Until then `deployPrivateCopy` answers null and the folder deploy answers `UPLOAD_UNAVAILABLE`, which contradicts the promise. The gate is executable: `scripts/prepublish-guard.cjs` (run by `prepublishOnly`) refuses to publish when the package promises the private copy (a non-empty `FOLDER_RULE` in `dist/tools/deploy-copy.js`, stdio `SERVER_RULES` that say "private copy", or the README outside the delete tool's cleanup sentence; read statically, failing closed when the deploy copy module is missing or unreadable, or its `FOLDER_RULE` export cannot be found; a version without the promise declares `export const FOLDER_RULE = "";`) unless the committed receipt `acceptance/r1-live.json` exists with `gateway_version`, `flag` `{"name":"VARITY_HOSTED_REPOS_DEPLOY_KEYS_ENABLED","value":true}`, `observed_at` (ISO 8601) and `result` `"passed"`, written by whoever ran that live acceptance (`test/prepublish-guard.mjs`). The receipt also binds `package_version` (equal to `package.json` `version`) and `evidence` `{path, sha256}` of a redacted acceptance transcript under `acceptance/`, which is not in the package `files`. This repository is public, so the guard refuses evidence that holds a deploy key, owner id, email, bearer token or GitHub token. Turning uploads on requires a plugin re-review and release (varity-plugin#5) of the S5 copy.
 
 Publication is a hand publish by the release owner; no workflow publishes the
 package, so a tag push publishes nothing. From a fresh clone checked out at the

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { usd } from "../utils/money.js";
+import { askBeforePaying, ASKS_FIRST, confirmInput, noPrice } from "../utils/ask-user.js";
+import { usdExact } from "../utils/money.js";
 import { successResponse, errorResponse } from "../utils/responses.js";
 import {
   createMachine,
@@ -18,9 +19,9 @@ import { INFRASTRUCTURE } from "../utils/config.js";
  * the gateway (varity-gateway services/machine-public.ts) owns validation,
  * pricing and lifecycle; this module only sequences its public calls.
  *
- * - create = `POST /api/pricing/machine-quote` → `POST /api/machines` with the
- *   returned `quote_token` and an `Idempotency-Key` (8–128 chars). The caller
- *   supplies their own SSH PUBLIC key: Varity never holds a private key, so a
+ * - create = `POST /api/pricing/machine-quote` → the user's yes to that price
+ *   → `POST /api/machines` with the returned `quote_token` and an
+ *   `Idempotency-Key` (8–128 chars). The caller supplies their own SSH PUBLIC key: Varity never holds a private key, so a
  *   machine created without the caller's key is unreachable to them.
  * - delete = `DELETE /api/machines/:id`, then polls `GET /api/machines/:id`
  *   until `billing.state` is `stopped` (CANON §2d: an accepted DELETE is not a
@@ -76,20 +77,68 @@ export interface MachineCreateInput {
   additional_storage_gb?: number;
   idempotency_key?: string;
   gpu?: boolean;
+  confirm?: boolean;
+  agreed_hourly_usd?: number;
 }
 
-export async function quoteAndCreateMachine(input: MachineCreateInput) {
+interface MachineQuote {
+  quote_token: string;
+  hourly_usd?: number;
+  authorization_usd?: number;
+  additional_storage_gb?: number;
+  valid_until?: string;
+}
+
+/**
+ * The price and terms before a machine is created. Amounts are the quote's.
+ * The terms are billing-meter's (prepaid-machine-holds.ts): the quote's
+ * authorization is held at the create and is the minimum charge of a machine
+ * that started; usage runs from the first SSH access to the delete; later hours
+ * are held ahead, and a balance that cannot hold them closes the machine.
+ */
+function machineQuestion(input: MachineCreateInput, quote: MachineQuote, hourly: number, held: number): string {
+  const hours = Math.round((held / hourly) * 10) / 10;
+  const storage = quote.additional_storage_gb ? `, including ${quote.additional_storage_gb} GB of extra storage` : "";
+  return (
+    `Create the ${input.gpu ? "GPU" : "CPU"} virtual machine ${input.name}? It costs ${usdExact(hourly)}/hour (USD)${storage}. ` +
+    `Varity holds ${usdExact(held)} from the account balance now. That is the minimum charge once the machine starts: ` +
+    `it covers about the first ${hours} hour${hours === 1 ? "" : "s"} and is not returned if you delete the machine sooner. ` +
+    "Billing starts when the machine is ready to log in to and runs until you delete it with varity_machines_delete. " +
+    "A machine that is shut down or restarted still costs the same. " +
+    "While it runs, Varity also holds the next hours from the balance; what was not used is released when billing next settles, usually within 20 minutes after the delete. " +
+    "If the balance cannot cover the next hours, Varity deletes the machine. If the machine never starts, nothing is charged and the hold is released."
+  );
+}
+
+/** The tool's consent step: null when the user agreed to this quote, else the response to return. */
+async function agreeToQuote(server: McpServer, input: MachineCreateInput, quote: MachineQuote) {
+  const { hourly_usd: hourly, authorization_usd: held } = quote;
+  if (!hourly || !held) return noPrice("machine", "varity_machines_create");
+  return askBeforePaying(server, {
+    tool: "varity_machines_create", question: machineQuestion(input, quote, hourly, held), yes: "Yes, create it and start billing",
+    confirm: input.confirm, prices: [{ amount: hourly, agreed: input.agreed_hourly_usd, argument: "agreed_hourly_usd" }],
+    data: { name: input.name, quote: shownQuote(quote) },
+  });
+}
+
+/** What a caller sees of a quote: never its token. */
+const shownQuote = (quote: MachineQuote) => ({
+  hourly_usd: quote.hourly_usd, authorization_usd: quote.authorization_usd, valid_until: quote.valid_until,
+});
+
+/** Quotes, then creates; `agree` runs between the two, and what it returns stops the create. */
+export async function quoteAndCreateMachine(
+  input: MachineCreateInput,
+  agree: (quote: MachineQuote) => ReturnType<typeof agreeToQuote> = async () => null
+) {
   const execution_class = executionClass(input.gpu);
   const storage =
     input.additional_storage_gb === undefined ? {} : { additional_storage_gb: input.additional_storage_gb };
-  const quote = await publicApiRequest<{
-    quote_token: string;
-    hourly_usd?: number;
-    authorization_usd?: number;
-    valid_until?: string;
-  }>("POST", "/api/pricing/machine-quote", {
+  const quote = await publicApiRequest<MachineQuote>("POST", "/api/pricing/machine-quote", {
     body: { profile_id: input.profile_id, execution_class, os_image: input.os_image, ...storage },
   });
+  const refusal = await agree(quote);
+  if (refusal) return refusal;
   const accepted = await createMachine(
     {
       name: input.name,
@@ -105,10 +154,10 @@ export async function quoteAndCreateMachine(input: MachineCreateInput) {
   return successResponse(
     {
       ...accepted,
-      quote: { hourly_usd: quote.hourly_usd, authorization_usd: quote.authorization_usd, valid_until: quote.valid_until },
+      quote: shownQuote(quote),
     },
     `Machine create accepted (id ${String(accepted.machine_id)})` +
-      (typeof quote.hourly_usd === "number" ? ` at ${usd(quote.hourly_usd)}/hour (USD)` : "") +
+      (typeof quote.hourly_usd === "number" ? ` at ${usdExact(quote.hourly_usd)}/hour (USD)` : "") +
       `. Only the holder of the private key for the ` +
       "supplied public key can log in. It bills hourly until deleted with varity_machines_delete."
   );
@@ -224,7 +273,7 @@ export function registerMachinesTools(server: McpServer): void {
         "Create a Varity CPU or GPU virtual machine the developer can SSH into. Requires the developer's own SSH PUBLIC key " +
         "(e.g. the contents of ~/.ssh/id_ed25519.pub); never pass a private key. Get profile_id and os_image from " +
         "varity_machines_list with include_profiles (and gpu: true for a GPU VM, then pass gpu: true here too). " +
-        "The machine bills hourly until varity_machines_delete.",
+        `The machine bills hourly until varity_machines_delete, with a minimum charge at the start. ${ASKS_FIRST}`,
       inputSchema: {
         name: z.string().min(1).max(63).describe("Lowercase machine name, e.g. 'dev-box'."),
         profile_id: z.string().min(1).describe("Machine profile id (mp-...)."),
@@ -236,6 +285,12 @@ export function registerMachinesTools(server: McpServer): void {
           .describe("The developer's SSH public key, e.g. 'ssh-ed25519 AAAA... user@host'."),
         additional_storage_gb: z.number().int().min(0).optional().describe("Extra disk in GB (CPU machines only)."),
         gpu: z.boolean().optional().describe("Create a GPU virtual machine from a GPU VM profile."),
+        confirm: confirmInput,
+        agreed_hourly_usd: z
+          .number()
+          .positive()
+          .optional()
+          .describe("The hourly price in USD the user agreed to, as this tool stated it. With confirm: true, a higher quote now is asked about again."),
         idempotency_key: z
           .string()
           .regex(/^[A-Za-z0-9._:-]{8,128}$/)
@@ -252,7 +307,7 @@ export function registerMachinesTools(server: McpServer): void {
         );
       }
       try {
-        return await quoteAndCreateMachine(input);
+        return await quoteAndCreateMachine(input, (quote) => agreeToQuote(server, input, quote));
       } catch (err) {
         return apiError(err, "MACHINE_CREATE_FAILED", "Could not create the machine.");
       }

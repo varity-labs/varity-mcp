@@ -22,6 +22,7 @@ delete process.env.VARITY_API_KEY;
 const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
 const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
 const { createVarityServer } = await import("../dist/server.js");
+const { DEPLOY_PRICE } = await import("./fixtures/priced-deploy.mjs");
 
 const CHAT_AND_BUILD = "https://developer.store.varity.so/dashboard/ai-gateway?tab=chat&mode=build";
 const NO_FOLDER_YET = "Varity can't take a folder from this computer yet";
@@ -44,11 +45,11 @@ async function call(name, args, routes, shared) {
     const { pathname, search } = new URL(url);
     // The app lookup a folder deploy sends first (PLAN-W2) exists whatever the upload and hosted flags say: no such app is the producer's own deployment_not_found (gateway public-api.ts:1645-1650).
     const lookup = (init?.method ?? "GET") === "GET" && /^\/api\/deployments\/(?!runs\/)[^/]+$/.test(pathname) ? [404, { code: "deployment_not_found", message: "Deployment not found." }] : undefined;
-    const [status, body] = routes[`${init?.method ?? "GET"} ${pathname}${search}`] ?? routes[`${init?.method ?? "GET"} ${pathname}`] ?? lookup ?? [404, { code: "not_found" }];
+    const [status, body] = routes[`${init?.method ?? "GET"} ${pathname}${search}`] ?? routes[`${init?.method ?? "GET"} ${pathname}`] ?? lookup ?? (pathname === "/api/pricing" ? DEPLOY_PRICE : undefined) ?? [404, { code: "not_found" }];
     return { ok: status >= 200 && status < 300, status, json: async () => body };
   };
   try {
-    const result = await client.callTool({ name, arguments: args });
+    const result = await client.callTool({ name, arguments: name === "varity_deploy" ? { confirm: true, ...args } : args });
     return { out: JSON.parse(result.content[0].text), size: Buffer.byteLength(result.content[0].text), structured: result.structuredContent };
   } finally {
     globalThis.fetch = original;
@@ -75,43 +76,6 @@ test("U-ADV: varity_deploy never promises a folder upload or private code before
   const text = [tool.description, tool.inputSchema.properties.path.description, tool.inputSchema.properties.source.description].join(" ");
   assert.doesNotMatch(text, /is uploaded to Varity directly|code stays private|no GitHub needed/i, text);
   assert.match(tool.description, new RegExp(NO_FOLDER_YET.replace(/[.?*+^$()|[\]\\]/g, "\\$&")), tool.description);
-});
-
-/**
- * SP-2 (R1 review spec-95e8809): "private copy" is a promise that is true only while the gateway's
- * hosted-repository route serves deploy keys. The copy is tied to that state by a release gate, not by
- * its wording: a version whose model-visible text or README claims the private copy is published only
- * after that route is live in production with its flag on and its live acceptance passed. So any
- * "private copy" claim (tool text, stdio instructions, README) needs that gate recorded in
- * ARCHITECTURE.md's release sequence; without it the claim is an unreleased promise and this fails.
- */
-const PRIVATE_COPY = /private copy/i;
-const PRIVATE_COPY_GATE =
-  "A version whose tool text, instructions or README promises the private copy is published only after the " +
-  "gateway's hosted-repository route serves deploy keys in production (`VARITY_HOSTED_REPOS_DEPLOY_KEYS_ENABLED=true`) " +
-  "and its live acceptance has passed";
-
-test("U-ADV/SP-2: a private-copy promise ships only behind the recorded release gate", async () => {
-  const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();
-  await createVarityServer().connect(serverSide);
-  const client = new Client({ name: "u-adv", version: "1" });
-  await client.connect(clientSide);
-  const tool = (await client.listTools()).tools.find((t) => t.name === "varity_deploy");
-  const instructions = client.getInstructions() ?? "";
-  await client.close();
-  const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
-  const claims = [
-    ["varity_deploy description", tool.description],
-    ["varity_deploy path", tool.inputSchema.properties.path.description],
-    ["varity_deploy source", tool.inputSchema.properties.source.description],
-    ["stdio instructions", instructions],
-    ["README", readme],
-  ].filter(([, text]) => PRIVATE_COPY.test(text)).map(([where]) => where);
-  const verification = readFileSync(new URL("../ARCHITECTURE.md", import.meta.url), "utf8").split("## Verification")[1] ?? "";
-  // S5: the upload path is flag-off; its copy is re-reviewed before it is turned on.
-  assert.ok(verification.includes("Turning uploads on requires a plugin re-review and release (varity-plugin#5) of the S5 copy"), verification);
-  if (claims.length === 0) return;
-  assert.ok(verification.includes(PRIVATE_COPY_GATE), `private copy promised in ${claims.join(", ")} without the release gate in ARCHITECTURE.md ## Verification`);
 });
 
 test("E3 (fresh process): a private repo does not lead with an upload nobody has seen work, and names no destructive command", async () => {
@@ -239,18 +203,12 @@ test("T2: varity_login's description is true in both states: browser when switch
   assert.match(d, /never (?:typed|pasted) into (?:the )?chat|Never ask the user to (?:type|paste) a key/i);
 });
 
-test("J-22: FX2 restart consent states a possible hold without an unsupported amount or settlement deadline", async () => {
-  const { RESTART_NOTE } = await import("../dist/tools/set-env.js");
+test("J-22, ux402 finding 12: no copy says a restart may hold an unstated amount", async () => {
   const client = await connect();
-  const tool = (await client.listTools()).tools.find((t) => t.name === "varity_set_env");
+  const { tools } = await client.listTools();
   await client.close();
-  for (const text of [RESTART_NOTE, tool.description]) {
-    assert.match(text, /restarting may temporarily hold additional balance until billing settles/i, text);
-    assert.doesNotMatch(text, /one more month|another month|usually within \d+ minutes|few minutes|up to one month/i, text);
-  }
   const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
-  assert.match(readme, /restarting may temporarily hold additional balance until billing settles/i);
-  assert.doesNotMatch(readme, /maximum for a few minutes/);
+  for (const text of [JSON.stringify(tools), readme]) assert.doesNotMatch(text, /may temporarily hold additional balance/i);
 });
 
 test("F4: machines text is one short line per machine; full records only in structured data, bounded at limit 100", async () => {

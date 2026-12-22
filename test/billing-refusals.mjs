@@ -142,21 +142,21 @@ test("hourly deployment billing is reported in USD without conversion", async ()
 
 test("machine create surfaces a served billing code to the user", async () => {
   const handlers = {};
-  registerMachinesTools({ registerTool: (name, _config, fn) => { handlers[name] = fn; } });
+  registerMachinesTools({ server: { getClientCapabilities: () => ({}) }, registerTool: (name, _config, fn) => { handlers[name] = fn; } });
   const calls = [];
   const original = globalThis.fetch;
   globalThis.fetch = async (url) => {
     calls.push(url);
     const path = new URL(url).pathname;
     const [status, body] = path === "/api/pricing" ? SERVED
-      : path === "/api/pricing/machine-quote" ? [200, { quote_token: "aq1.token-abcdefgh" }]
+      : path === "/api/pricing/machine-quote" ? [200, { quote_token: "aq1.token-abcdefgh", hourly_usd: 0.05, authorization_usd: 0.1 }]
       : [402, { code: "quote_expired" }];
     return { ok: status >= 200 && status < 300, status, json: async () => body };
   };
   try {
     const out = payload(await handlers.varity_machines_create({
       name: "dev-box", profile_id: "mp-0123456789abcdef01234567", os_image: "os-ubuntu-24-04-0123456789ab",
-      ssh_public_key: "ssh-ed25519 AAAA user@host",
+      ssh_public_key: "ssh-ed25519 AAAA user@host", confirm: true,
     }));
     assert.equal(out.success, false);
     assert.equal(out.error.code, "quote_expired");

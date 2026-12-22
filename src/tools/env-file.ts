@@ -2,6 +2,7 @@ import { realpath, readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { askUser, notAnswered } from "../utils/ask-user.js";
 import { errorResponse, successResponse } from "../utils/responses.js";
 
 /**
@@ -148,38 +149,35 @@ export async function trustedRoots(server: McpServer): Promise<string[]> {
  * when the user confirmed, else the response to return (nothing was sent).
  */
 export async function confirmSend(
-  server: McpServer, keys: readonly string[], target: string, confirm: boolean | undefined, note = "The app will restart."
+  server: McpServer, keys: readonly string[], target: string, confirm: boolean | undefined, note: string
 ) {
   const question = `Set ${keys.join(", ")} on ${target}? ${note}`;
-  if (server.server.getClientCapabilities()?.elicitation) {
-    try {
-      const answer = await server.server.elicitInput({
-        message: question,
-        requestedSchema: { type: "object", properties: { confirm: { type: "boolean", title: "Yes, set these and restart the app" } }, required: ["confirm"] },
-      });
-      if (answer.action === "accept" && answer.content?.confirm === true) return null;
-      return errorResponse("ENV_NOT_CONFIRMED", "The user did not confirm, so nothing was sent.", "Ask the user before trying again.");
-    } catch {
-      // A client that advertises elicitation but fails to answer falls back to confirm: true.
-    }
+  const answer = await askUser(server, question, "Yes, set these and restart the app");
+  if (answer === "no") {
+    return errorResponse("ENV_NOT_CONFIRMED", "The user did not confirm, so nothing was sent.", "Ask the user before trying again.");
   }
-  if (confirm === true) return null;
+  if (answer === "unanswered") return notAnswered(question, "nothing was sent or changed");
+  if (answer === "yes" || confirm === true) return null;
   return successResponse(
     { confirmation_required: true, keys: [...keys], target, sent: false },
     `${question} Nothing has been sent yet. Ask the user; if they agree, call this tool again with the same arguments and confirm: true.`
   );
 }
 
-/** Roots check, read and confirmation as one step; injected into the template tools so the remote graph never imports this module. */
+/**
+ * Roots check, read and the caller's question as one step: `ask` runs once the
+ * file is known to hold the settings, and what it returns stops the send.
+ * Injected into the template tools so the remote graph never imports this module.
+ */
 export type ProjectEnvReader = (
-  projectPath: string, envFile: string, keys: readonly string[], target: string, confirm: boolean | undefined, note?: string
+  projectPath: string, envFile: string, keys: readonly string[], ask: () => Promise<ReturnType<typeof successResponse> | ReturnType<typeof errorResponse> | null>
 ) => Promise<EnvRead>;
 
 export function projectEnvReader(server: McpServer): ProjectEnvReader {
-  return async (projectPath, envFile, keys, target, confirm, note) => {
+  return async (projectPath, envFile, keys, ask) => {
     const read = await readProjectEnv(projectPath, envFile, keys, await trustedRoots(server));
     if (!read.ok) return read;
-    const declined = await confirmSend(server, keys, target, confirm, note);
+    const declined = await ask();
     return declined ? { ok: false, response: declined } : read;
   };
 }

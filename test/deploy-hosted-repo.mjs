@@ -25,6 +25,7 @@ delete process.env.VARITY_API_KEY;
 const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
 const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
 const { createVarityServer } = await import("../dist/server.js");
+const { DEPLOY_PRICE, PRICE_READ, withoutPriceReads } = await import("./fixtures/priced-deploy.mjs");
 
 const CHAT_AND_BUILD = "https://developer.store.varity.so/dashboard/ai-gateway?tab=chat&mode=build";
 const SOURCES = "POST /api/deployments/sources";
@@ -68,6 +69,7 @@ function stubGateway(routes, { clock } = {}) {
     if (typeof answer === "function") answer = answer(call, calls);
     else if (Array.isArray(answer)) answer = answer[Math.min(call.index, answer.length - 1)];
     if (answer === undefined && route === CHANGES) answer = [201, { branch: body.branch, commit_sha: sha(calls.filter((c) => c.route === CHANGES).length), base_sha: sha(999) }];
+    if (answer === undefined && route === PRICE_READ) answer = DEPLOY_PRICE;
     if (answer === "throw") throw new TypeError("fetch failed");
     const [status, payload, headers = {}] = answer ?? [404, { code: "not_found", message: "Not found" }];
     const lower = Object.fromEntries(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), String(v)]));
@@ -95,7 +97,7 @@ async function uploadOffClient() {
   try {
     const stub = stubGateway({ [SOURCES]: [UPLOAD_OFF], "GET /api/deployments/my-site": [NO_APP] });
     try {
-      await client.callTool({ name: "varity_deploy", arguments: { path: dir } });
+      await client.callTool({ name: "varity_deploy", arguments: { path: dir, confirm: true } });
     } finally {
       stub.restore();
     }
@@ -109,7 +111,7 @@ async function deploy(args, routes, { client: shared, clock, uploadOff } = {}) {
   const client = shared ?? (uploadOff ? await uploadOffClient() : await connect());
   const stub = stubGateway(routes, { clock });
   try {
-    const result = await client.callTool({ name: "varity_deploy", arguments: args });
+    const result = await client.callTool({ name: "varity_deploy", arguments: { confirm: true, ...args } });
     return { isError: Boolean(result.isError), out: JSON.parse(result.content[0].text), calls: stub.calls };
   } finally {
     stub.restore();
@@ -155,7 +157,7 @@ test("a folder is saved as a private copy (utf-8 and base64, secrets kept local)
     const { isError, out, calls } = await deploy({ path: dir }, base);
     assert.equal(isError, false, JSON.stringify(out));
     // Upload is tried first; it answered off, so the hosted path ran.
-    assert.deepEqual(calls.map((c) => c.route), ["GET /api/deployments/my-site", SOURCES, "GET /api/deployments/my-site", HOSTED, CHANGES, CREATE, "GET /api/deployments/runs/" + RUN_ID]);
+    assert.deepEqual(withoutPriceReads(calls).map((c) => c.route), ["GET /api/deployments/my-site", SOURCES, "GET /api/deployments/my-site", HOSTED, CHANGES, CREATE, "GET /api/deployments/runs/" + RUN_ID]);
     assert.deepEqual(of(calls, HOSTED)[0].body, { name: "my-site" });
     const [change] = of(calls, CHANGES);
     assert.deepEqual(change.body.repo, { owner: ORG, name: `${PREFIX}-my-site` });

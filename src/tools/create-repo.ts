@@ -300,7 +300,7 @@ export function registerCreateRepoTool(server: McpServer): void {
         "Create a new GitHub repository and push your local project to it. " +
         "Pass the 'path' parameter with the local project directory. This creates an empty repo " +
         "and pushes your actual code to GitHub. " +
-        "varity_deploy builds from a Git repository URL (or takes a prebuilt image), so call this before varity_deploy when you have code locally but no repository yet. " +
+        "Use it when the user wants their code on GitHub. It is not needed to deploy: varity_deploy also takes a local project folder (path). " +
         "Requires GitHub CLI authentication or a GITHUB_TOKEN/GH_TOKEN environment variable with repository access.",
       inputSchema: {
         name: z
