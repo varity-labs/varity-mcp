@@ -24,7 +24,7 @@ dormant SDK/UI-kit/App Store/blockchain code.
   text; no hardcoded pricing; no credentials in arguments, logs, responses, docs or fixtures.
 - Do not copy live versions, release history or pricing into this repository.
 - `package.json` and `server.json` versions stay equal (`test/server-json.mjs`). No workflow
-  publishes the package yet: the lead publishes from the merged main commit following
+  publishes the package yet: the founder publishes by hand from the merged main commit following
   [ARCHITECTURE.md](ARCHITECTURE.md#verification) (plain `npm publish`, never `--ignore-scripts`).
 - Update `ARCHITECTURE.md` in the same PR when ownership, an adapter interface, auth, state,
   transport or failure semantics change.
