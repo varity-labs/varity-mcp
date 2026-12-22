@@ -62,20 +62,19 @@ test("G6: an exit-0 install whose node_modules cannot be created is an error, no
     await mkdir(project);
     await writeFile(path.join(project, "package.json"), JSON.stringify({ name: "zero-deps", version: "1.0.0" }));
     const npm = path.join(bin, "npm");
-    await writeFile(npm, "#!/bin/sh\nprintf 'up to date in 1ms\\n'\nexit 0\n");
+    // npm succeeds, but a plain file holds the name: the directory the next tool
+    // tests for cannot be created, for root too (a read-only folder does not stop
+    // root). Report that instead of telling varity_build to run and hit
+    // MISSING_NODE_MODULES.
+    await writeFile(npm, `#!/bin/sh\n: > '${project}/node_modules'\nprintf 'up to date in 1ms\\n'\nexit 0\n`);
     await chmod(npm, 0o700);
     process.env.PATH = `${bin}:${previousPath ?? ""}`;
-    // npm succeeds, but the project is read-only: the directory the next tool
-    // tests for cannot be created. Report that instead of telling varity_build
-    // to run and hit MISSING_NODE_MODULES.
-    await chmod(project, 0o555);
 
     const install = payload(await capture(registerInstallDepsTool)({ path: project }));
     assert.equal(install.success, false, JSON.stringify(install));
     assert.equal(install.error.code, "MISSING_NODE_MODULES", JSON.stringify(install));
     assert.match(install.error.message, /node_modules could not be created/);
   } finally {
-    await chmod(project, 0o755);
     process.env.PATH = previousPath;
     await rm(sandbox, { recursive: true, force: true });
   }

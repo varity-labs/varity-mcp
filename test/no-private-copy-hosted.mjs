@@ -22,7 +22,7 @@ delete process.env.VARITY_API_KEY;
 const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
 const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
 const { createVarityServer } = await import("../dist/server.js");
-const { DEPLOY_PRICE, PRICE_READ } = await import("./fixtures/priced-deploy.mjs");
+const { AGREED, DEPLOY_PRICE, PRICE_READ } = await import("./fixtures/priced-deploy.mjs");
 const { CHAT_AND_BUILD_URL } = await import("../dist/utils/public-api.js");
 
 const PRIVATE_COPY = /private copy/i;
@@ -72,7 +72,7 @@ test("hosted route off: folder-deploy results promise no private copy and end in
         const [status, body] = routes[route] ?? lookup ?? (route === PRICE_READ ? DEPLOY_PRICE : undefined) ?? [404, { code: "not_found", message: "Not found" }];
         return { ok: status >= 200 && status < 300, status, headers: { get: () => null }, json: async () => body };
       };
-      const result = await client.callTool({ name: "varity_deploy", arguments: { confirm: true, ...args } });
+      const result = await client.callTool({ name: "varity_deploy", arguments: { ...AGREED, ...args } });
       const out = JSON.parse(result.content[0].text);
       assert.doesNotMatch(JSON.stringify(result), PRIVATE_COPY, JSON.stringify(args));
       assert.ok(out.error.message.includes(CHAT_AND_BUILD_URL), out.error.message);

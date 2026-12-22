@@ -23,7 +23,7 @@ process.env.VARITY_DEPLOY_KEY = "deploy-key";
 const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
 const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
 const { createVarityServer } = await import("../dist/server.js");
-const { DEPLOY_PRICE, PRICE_READ, withoutPriceReads } = await import("./fixtures/priced-deploy.mjs");
+const { AGREED, DEPLOY_PRICE, PRICE_READ, withoutPriceReads } = await import("./fixtures/priced-deploy.mjs");
 
 const SECRET_VALUE = "sk_live_DO_NOT_LEAK_7f3a";
 const RUN_ID = "19c9f0b2-5ffa-4391-a096-dd964787f929";
@@ -99,7 +99,7 @@ async function callTool(routes, args, toolset, credentialProvider) {
   const client = new Client({ name: "u6-test", version: "1" });
   await client.connect(clientSide);
   try {
-    const result = await client.callTool({ name: "varity_deploy", arguments: { confirm: true, ...args } });
+    const result = await client.callTool({ name: "varity_deploy", arguments: { ...AGREED, ...args } });
     const text = result.content[0].text;
     return { text, out: JSON.parse(text), calls: stub.calls };
   } finally {
@@ -327,9 +327,9 @@ test("J-14: once an upload worked, an explicit private repo_url offers the folde
   await client.connect(clientSide);
   let out;
   try {
-    const first = JSON.parse((await client.callTool({ name: "varity_deploy", arguments: { path: dir, confirm: true } })).content[0].text);
+    const first = JSON.parse((await client.callTool({ name: "varity_deploy", arguments: { path: dir, ...AGREED } })).content[0].text);
     assert.equal(first.success, true);
-    out = JSON.parse((await client.callTool({ name: "varity_deploy", arguments: { repo_url: "https://github.com/acme/secret-app", confirm: true } })).content[0].text);
+    out = JSON.parse((await client.callTool({ name: "varity_deploy", arguments: { repo_url: "https://github.com/acme/secret-app", ...AGREED } })).content[0].text);
   } finally {
     await client.close();
     stub.restore();

@@ -69,30 +69,33 @@ export async function askBeforeChange(
 export const ASKS_FIRST =
   "Before it creates something new, it states the price, when billing starts and the balance hold, and asks: nothing is created until the user agrees. " +
   "A client with its own dialog always asks the user there, also when confirm is true; if nobody answers, nothing is created. " +
-  "Any other client gets confirmation_required: show the user that price and call again with confirm: true only if they agree.";
+  "Any other client gets confirmation_required with the price: show it to the user and, only if they agree, call again with confirm: true and the agreed price arguments that answer gives. " +
+  "confirm: true without them creates nothing.";
 export const confirmInput = z
   .boolean()
   .optional()
   .describe(
     "Set to true only after the user agreed to the price this tool stated (and to the setting names it lists, if any). " +
-    "It replaces the question only in a client without its own dialog; a client that has one still asks the user."
+    "It counts only together with the agreed price arguments from that answer, and only in a client without its own dialog; a client that has one still asks the user."
   );
 export const agreedMonthlyInput = z
   .number()
   .nonnegative()
   .optional()
-  .describe("The monthly maximum in USD the user agreed to, as this tool stated it. With confirm: true, a higher price now is asked about again.");
+  .describe("The monthly maximum in USD the user agreed to, copied from this tool's confirmation_required answer. confirm: true needs it; a higher price now is asked about again.");
 /** varity_deploy states two plans, so it takes both of their prices. */
 export const agreedPlanInputs = {
   agreed_monthly_max_usd: agreedMonthlyInput.describe(
-    "The largest plan's monthly maximum in USD the user agreed to, as stated in the question. With confirm: true, a higher price now is asked about again."
+    "The monthly maximum in USD the user agreed to, copied from this tool's confirmation_required answer: the largest plan's for a new app, the app's own for a replacement. " +
+    "confirm: true and confirm_replace: true need it; a higher price now is asked about again."
   ),
   agreed_smallest_plan_usd: agreedMonthlyInput.describe(
-    "The smallest plan's monthly maximum in USD the user agreed to, as stated in the question; it is also the amount held at the start. With confirm: true, a higher price now is asked about again."
+    "For a new app: the smallest plan's monthly maximum in USD the user agreed to, copied from this tool's confirmation_required answer; it is also the amount held at the start. " +
+    "confirm: true needs it; a higher price now is asked about again."
   ),
 };
 
-/** A price a paid create is about to accept, and the argument that carries the one the user agreed to. */
+/** A price a paid create or replacement is about to accept, and the argument that carries the one the user agreed to. */
 export interface AskedPrice {
   amount: number;
   agreed: number | undefined;
@@ -100,15 +103,19 @@ export interface AskedPrice {
 }
 
 /**
- * The one consent step of every tool that creates something paid. Null when
- * the user agreed; else the response to return, and nothing was sent. A client
- * with a dialog is always asked there: `confirm: true` only replaces the
- * question where no dialog exists, and not for more than the agreed price.
+ * The one consent step of every tool that creates something paid or replaces a
+ * live app. Null when the user agreed; else the response to return, and nothing
+ * was sent. A client with a dialog is always asked there. Where no dialog
+ * exists, `confirm: true` replaces the question only together with every agreed
+ * price an earlier answer returned: alone, it is a first call that nobody has
+ * seen a price for (2.3.31 live test).
  */
 export async function askBeforePaying(
   server: McpServer,
-  { tool, question, yes, confirm, prices, data }: {
+  { tool, question, yes, confirm, prices, data, argument = "confirm", nothing = "nothing was created or charged", otherwise = "" }: {
     tool: string; question: string; yes: string; confirm: boolean | undefined; prices: AskedPrice[]; data: Record<string, unknown>;
+    /** The argument `confirm` came from, what a refusal says did not happen, and another way on. */
+    argument?: "confirm" | "confirm_replace"; nothing?: string; otherwise?: string;
   }
 ) {
   const raised = prices.find(({ amount, agreed }) => agreed !== undefined && amount > agreed);
@@ -116,14 +123,15 @@ export async function askBeforePaying(
   const answer = await askUser(server, stated, yes);
   if (answer === "yes") return null;
   if (answer === "no") {
-    return errorResponse("NOT_CONFIRMED", "The user did not confirm, so nothing was created or charged.", "Ask the user before trying again.");
+    return errorResponse("NOT_CONFIRMED", `The user did not confirm, so ${nothing}.`, "Ask the user before trying again.");
   }
-  if (answer === "unanswered") return notAnswered(stated, "nothing was created or charged");
-  if (confirm === true && !raised) return null;
+  if (answer === "unanswered") return notAnswered(stated, nothing);
+  if (confirm === true && !raised && prices.every(({ agreed }) => agreed !== undefined)) return null;
+  const again = [...prices.map(({ argument: name, amount }) => `${name}: ${amount}`), `${argument}: true`];
   return successResponse(
     { confirmation_required: true, sent: false, ...data },
-    `${stated} Nothing has been sent yet. Ask the user; if they agree, call ${tool} again with the same arguments, ` +
-    `${prices.map(({ argument, amount }) => `${argument}: ${amount}`).join(", ")} and confirm: true.`
+    `${stated} Nothing has been sent yet. Ask the user; if they agree, call ${tool} again with the same arguments` +
+    `${again.length > 1 ? `, ${again.slice(0, -1).join(", ")}` : ""} and ${again.at(-1)}.${otherwise}`
   );
 }
 

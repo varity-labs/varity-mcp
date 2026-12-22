@@ -8,13 +8,15 @@ import {
   uploadSourceArchive,
   getDeployment,
   VarityPublicApiError,
+  type PublicDeployment,
 } from "../utils/public-api.js";
 import { acceptanceSummary, checkStatusAction, lifecycleAcceptance, startUnconfirmed } from "../utils/lifecycle-acceptance.js";
 import { agreedPlanInputs, askBeforePaying, confirmInput, noPrice } from "../utils/ask-user.js";
+import { monthlyMaximum } from "../utils/money.js";
 import { withProgress } from "../utils/progress.js";
 import type { CollectedFolder, PackedFolder } from "./pack.js";
-import { acceptedPrice, newAppQuestion, readDeployPrice, replaceStop, restartHold, type DeployPrice } from "./deploy-price.js";
-import { appLookupRefusal, deployPrivateCopy, type FolderDeploy } from "./deploy-private-copy.js";
+import { acceptedPrice, newAppQuestion, paidMonthly, readDeployPrice, replaceStop, restartHold, type DeployPrice } from "./deploy-price.js";
+import { appLookupRefusal, deployPrivateCopy, type FolderDeploy, type ToolResult } from "./deploy-private-copy.js";
 import {
   ARCHIVE_REFUSALS,
   deployDescription,
@@ -295,21 +297,14 @@ function folderName(folder: string): string {
 }
 
 /**
- * mcp#111: a deploy to an already-live app name replaces that app, so ask
- * before any create or upload. Only a served `deployment_not_found` proves no
- * app exists; every other read failure is an unread answer and sends nothing.
+ * The app this deploy would replace, null when there is none, or the refusal
+ * of a read that proves neither. Only a served `deployment_not_found` proves
+ * no app exists; every other read failure is an unread answer and sends nothing.
  */
-async function replaceConsent(appName: string, folder: boolean) {
+async function liveApp(appName: string, folder: boolean): Promise<{ app: PublicDeployment } | null | ToolResult> {
   try {
-    const existing = await getDeployment(appName);
-    const live = !existing.deleted_at && existing.status !== "deleting" && existing.status !== "deleted";
-    if (!live) return null;
-    return successResponse(
-      { confirmation_required: true, app_name: appName, live: true, sent: false },
-      `An app named ${appName} is already live at ${existing.public_url ?? existing.url ?? "its current address"}. ` +
-        `Deploying replaces its current code and starts a new run at the same price, unless the new code needs another plan. ${[replaceStop(existing), restartHold(existing.billing)].filter(Boolean).join(" ")} ` +
-        "Nothing has been sent yet. Call varity_deploy again with confirm_replace: true to update it, or pass a different app_name."
-    );
+    const app = await getDeployment(appName);
+    return app.deleted_at || app.status === "deleting" || app.status === "deleted" ? null : { app };
   } catch (err) {
     if (err instanceof VarityPublicApiError && err.status === 404 && err.code === "deployment_not_found") return null;
     // A folder lookup shares the private-copy locator's R8 copy; repo/image keep the served refusal.
@@ -328,6 +323,38 @@ async function replaceConsent(appName: string, folder: boolean) {
   }
 }
 
+/**
+ * mcp#111: a deploy to an already-live app name replaces that app, so ask
+ * before any create or upload. A paid app states its served price, which
+ * `confirm_replace: true` must carry where the client has no dialog.
+ */
+async function replaceConsent(server: McpServer, appName: string, app: PublicDeployment, consent: Consent) {
+  const monthly = paidMonthly(app.billing);
+  const refusal = await timed(consent, () => askBeforePaying(server, {
+    tool: "varity_deploy", argument: "confirm_replace", confirm: consent.confirmReplace, yes: "Yes, replace the live app",
+    question:
+      `An app named ${appName} is already live at ${app.public_url ?? app.url ?? "its current address"}. ` +
+      `Deploying replaces its current code and starts a new run at the same price${monthly ? ` (${monthlyMaximum(monthly)})` : ""}, unless the new code needs another plan. ` +
+      `${[replaceStop(app), restartHold(app.billing)].filter(Boolean).join(" ")} Replace it?`,
+    prices: monthly ? [{ amount: monthly, agreed: consent.agreedLargestUsd, argument: "agreed_monthly_max_usd" }] : [],
+    nothing: "nothing was sent and the live app was not changed",
+    otherwise: " Or pass a different app_name to deploy a separate app.",
+    data: { app_name: appName, live: true, ...(monthly ? { price: { monthly_max_usd: monthly } } : {}) },
+  }));
+  if (!refusal) consent.replaceAgreed = true;
+  return refusal;
+}
+
+/** Runs a question and keeps how long the user took to answer it. */
+async function timed<T>(consent: Consent, ask: () => Promise<T>): Promise<T> {
+  const askedAt = Date.now();
+  try {
+    return await ask();
+  } finally {
+    consent.answerMs += Date.now() - askedAt;
+  }
+}
+
 /** The user's answers a deploy call carries, and what its price depends on. */
 interface Consent {
   confirm?: boolean;
@@ -338,20 +365,22 @@ interface Consent {
   volumeGb?: number;
   /** Set once the user agreed to this call's price: it is asked once per call. */
   price?: DeployPrice;
+  /** Set once the user agreed to replace the live app: also asked once per call. */
+  replaceAgreed?: boolean;
   /** How long the user took to answer. The deadlines of a folder deploy do not count it. */
   answerMs: number;
 }
 
 /**
  * Consent before anything is created or uploaded; null when the deploy may go
- * on. A live app asks to be replaced, answered by `confirm_replace: true`,
- * which agrees to nothing else. Any other name is a new app: it states its
- * served price and asks (`askBeforePaying`).
+ * on. A live app asks to be replaced (`confirm_replace: true` agrees to nothing
+ * else); any other name is a new app, which states its served price
+ * (`confirm: true`). Both ask through `askBeforePaying`.
  */
 async function deployConsent(server: McpServer, appName: string, consent: Consent, folder = false) {
-  const live = await replaceConsent(appName, folder);
-  if (live && "isError" in live && live.isError) return live;
-  if (live) return consent.confirmReplace === true ? null : live;
+  const live = await liveApp(appName, folder);
+  if (live && "content" in live) return live;
+  if (live) return consent.replaceAgreed ? null : replaceConsent(server, appName, live.app, consent);
   if (consent.price) return null;
   let price: DeployPrice;
   try {
@@ -362,16 +391,14 @@ async function deployConsent(server: McpServer, appName: string, consent: Consen
     return errorResponse(refused.code, `${refused.message} Nothing was deployed or charged.`, refused.action ?? "Check the request and retry.");
   }
   const question = newAppQuestion(appName, price, consent.volumeGb);
-  const askedAt = Date.now();
-  const refusal = await askBeforePaying(server, {
+  const refusal = await timed(consent, () => askBeforePaying(server, {
     tool: "varity_deploy", question, yes: "Yes, deploy it and start billing", confirm: consent.confirm,
     prices: [
       { amount: price.largest_plan_monthly_max_usd, agreed: consent.agreedLargestUsd, argument: "agreed_monthly_max_usd" },
       { amount: price.app_monthly_max_usd, agreed: consent.agreedSmallestUsd, argument: "agreed_smallest_plan_usd" },
     ],
     data: { app_name: appName, live: false, price },
-  });
-  consent.answerMs += Date.now() - askedAt;
+  }));
   if (!refusal) consent.price = price;
   return refusal;
 }
@@ -442,7 +469,8 @@ export function registerDeployTool(server: McpServer, localSource?: LocalSource)
           .describe(
             "Set to true only after the user agrees to replace the app that already uses this app_name: " +
             "deploying to a live app name starts a new run on it. It does not agree to the price of a new app. " +
-            "Without it, a deploy to a live app name returns confirmation_required and sends nothing."
+            "It counts only in a client without its own dialog and, for a paid app, only together with the agreed_monthly_max_usd " +
+            "that the confirmation_required answer gives; otherwise nothing is sent. A client that has a dialog still asks the user."
           ),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },

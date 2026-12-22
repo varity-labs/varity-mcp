@@ -22,7 +22,7 @@ delete process.env.VARITY_API_KEY;
 const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
 const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
 const { createVarityServer } = await import("../dist/server.js");
-const { DEPLOY_PRICE } = await import("./fixtures/priced-deploy.mjs");
+const { DEPLOY_PRICE, withAgreement } = await import("./fixtures/priced-deploy.mjs");
 
 const CHAT_AND_BUILD = "https://developer.store.varity.so/dashboard/ai-gateway?tab=chat&mode=build";
 const NO_FOLDER_YET = "Varity can't take a folder from this computer yet";
@@ -49,7 +49,7 @@ async function call(name, args, routes, shared) {
     return { ok: status >= 200 && status < 300, status, json: async () => body };
   };
   try {
-    const result = await client.callTool({ name, arguments: name === "varity_deploy" ? { confirm: true, ...args } : args });
+    const result = await client.callTool({ name, arguments: withAgreement(name, args) });
     return { out: JSON.parse(result.content[0].text), size: Buffer.byteLength(result.content[0].text), structured: result.structuredContent };
   } finally {
     globalThis.fetch = original;

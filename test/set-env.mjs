@@ -21,6 +21,7 @@ delete process.env.VARITY_API_KEY;
 const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
 const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
 const { createVarityServer } = await import("../dist/server.js");
+const { withAgreement } = await import("./fixtures/priced-deploy.mjs");
 const { ElicitRequestSchema, ListRootsRequestSchema } = await import("@modelcontextprotocol/sdk/types.js");
 
 /** Every test project lives under this folder, which the test client declares as its root. */
@@ -51,7 +52,7 @@ async function run(name, args, routes, { roots = [WORKSPACE], elicit } = {}) {
   const asked = [];
   if (roots) client.setRequestHandler(ListRootsRequestSchema, async () => ({ roots: roots.map((r) => ({ uri: pathToFileURL(r).href })) }));
   if (elicit) client.setRequestHandler(ElicitRequestSchema, async (request) => { asked.push(request.params.message); return elicit; });
-  if (!elicit && !("confirm" in args)) args = { ...args, confirm: true };
+  if (!elicit && !("confirm" in args)) args = name === "varity_set_env" ? { ...args, confirm: true } : withAgreement(name, args);
   await client.connect(clientSide);
   const calls = [];
   const stderr = [];

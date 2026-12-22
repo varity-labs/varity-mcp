@@ -26,6 +26,7 @@ process.on("exit", () => rmSync(home, { recursive: true, force: true }));
 const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
 const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
 const { createVarityServer } = await import("../dist/server.js");
+const { AGREED } = await import("./fixtures/priced-deploy.mjs");
 
 const LOCAL_30 = [
   "varity_agent_info", "varity_balance", "varity_build", "varity_cost_calculator", "varity_create_repo",
@@ -192,7 +193,7 @@ test("(5) remote billing refusals explain without a link or purchase verb", asyn
       : { status: 402, body: { code, message: "Upstream billing text with https://example.test/billing" } });
     try {
       const client = await connect({ toolset: "remote", credentialProvider: async () => "k" });
-      const result = await client.callTool({ name: "varity_deploy", arguments: { repo_url: "https://github.com/o/r", confirm: true } });
+      const result = await client.callTool({ name: "varity_deploy", arguments: { repo_url: "https://github.com/o/r", ...AGREED } });
       await client.close();
       assert.equal(result.isError, true);
       assert.equal(parse(result).error.code, code);
@@ -222,7 +223,7 @@ test("stdio billing copy is unchanged (still links the billing page)", async () 
     : { status: 402, body: { code: "insufficient_credits" } });
   try {
     const client = await connect(undefined);
-    const result = await client.callTool({ name: "varity_deploy", arguments: { repo_url: "https://github.com/o/r", confirm: true } });
+    const result = await client.callTool({ name: "varity_deploy", arguments: { repo_url: "https://github.com/o/r", ...AGREED } });
     await client.close();
     assert.match(parse(result).error.suggestion, /Add funds at https:\/\/developer\.store\.varity\.so\/dashboard\/billing/);
   } finally {
@@ -286,7 +287,7 @@ test("(5) with the billing list unreadable or the code unlisted, remote 402/503 
       : { status, body: { code, message: "Add funds at https://developer.store.varity.so/dashboard/billing", action: "Choose a plan at https://x.test/billing" } });
     try {
       const client = await connect({ toolset: "remote", credentialProvider: async () => "k" });
-      const result = await client.callTool({ name: "varity_deploy", arguments: { repo_url: "https://github.com/o/r", confirm: true } });
+      const result = await client.callTool({ name: "varity_deploy", arguments: { repo_url: "https://github.com/o/r", ...AGREED } });
       await client.close();
       assert.equal(parse(result).error.code, code);
       assert.ok(!PURCHASE.test(result.content[0].text), `${status} ${code}: ${result.content[0].text}`);

@@ -290,7 +290,7 @@ export function registerMachinesTools(server: McpServer): void {
           .number()
           .positive()
           .optional()
-          .describe("The hourly price in USD the user agreed to, as this tool stated it. With confirm: true, a higher quote now is asked about again."),
+          .describe("The hourly price in USD the user agreed to, copied from this tool's confirmation_required answer. confirm: true needs it; a higher quote now is asked about again."),
         idempotency_key: z
           .string()
           .regex(/^[A-Za-z0-9._:-]{8,128}$/)

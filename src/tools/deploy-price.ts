@@ -110,28 +110,35 @@ export function restartStop(app: PublicDeployment | null, settingsChange = false
 
 /**
  * What a deploy of new code over a live app does to its visitors and its data.
- * A version without the attached database goes to a new place, and the old one,
- * with its data, is deleted. Whether the new code uses it is not known here.
+ * Whether the new code still uses the attached database is not known here; the
+ * platform refuses a version that leaves it out (409 `persistent_data_would_be_lost`)
+ * and keeps the app as it is.
  */
 export function replaceStop(app: PublicDeployment): string {
   if (app.runtime === "static") return "";
   const attached = app.resource_profile?.attached_resources;
   if (!attached) {
-    return "Varity could not read whether it has a database: if it has one that the new version does not use, its data can be deleted. " + restartStop(app);
+    return "Varity could not read whether it stores data in a database or object storage: if it does, Varity refuses a new version that leaves that out, and the app stays as it is. " + restartStop(app);
   }
   const names = attached.filter((service) => (service.size_gb ?? 0) > 0).map((service) => service.service ?? "a database").join(" and ");
   return names &&
-    `Your app stops for a short time during the update. It stores data in ${names}: that data is kept only if the new version uses ${names} too, and otherwise it can be deleted.`;
+    `Your app stops for a short time during the update. It stores data in ${names}: Varity refuses a new version that leaves out ${names}, and the app stays as it is.`;
+}
+
+/** The served monthly price of a live app; null when it is free on this account or none is served. */
+export function paidMonthly(billing: Record<string, unknown> | null | undefined): number | null {
+  const monthly = billing?.fixed_monthly_cost_usd;
+  if (billing?.billing_basis === "free_allowance") return null;
+  return typeof monthly === "number" && Number.isFinite(monthly) && monthly > 0 ? monthly : null;
 }
 
 /** What a new run of an app that is already live holds, from its served `billing`. */
 export function restartHold(billing: Record<string, unknown> | null | undefined): string {
   if (billing?.billing_basis === "free_allowance") return "It is free on this account, so nothing is held from the balance for it.";
-  const monthly = billing?.fixed_monthly_cost_usd;
-  const known = typeof monthly === "number" && Number.isFinite(monthly) && monthly > 0;
+  const monthly = paidMonthly(billing);
   return (
-    `While an app runs, Varity holds one month's maximum of its price from the account balance${known ? ` (${usd(monthly)} for this app)` : ""}. ` +
+    `While an app runs, Varity holds one month's maximum of its price from the account balance${monthly ? ` (${usd(monthly)} for this app)` : ""}. ` +
     "The new run normally shares that hold, so nothing more is held; in the last two hours of a month (UTC) it can hold " +
-    `${known ? `another ${usd(monthly)}` : "one more month's maximum"} until that month is billed. ${RELEASED}`
+    `${monthly ? `another ${usd(monthly)}` : "one more month's maximum"} until that month is billed. ${RELEASED}`
   );
 }

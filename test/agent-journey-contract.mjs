@@ -18,7 +18,7 @@ delete process.env["VARITY_API_KEY"];
 const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
 const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
 const { createVarityServer } = await import("../dist/server.js");
-const { DEPLOY_PRICE } = await import("./fixtures/priced-deploy.mjs");
+const { DEPLOY_PRICE, withAgreement } = await import("./fixtures/priced-deploy.mjs");
 const api = await import("../dist/utils/public-api.js");
 
 const payload = (response) => JSON.parse(response.content[0].text);
@@ -48,7 +48,7 @@ async function call(routes, name, args = {}) {
   const client = await connect();
   const stub = stubGateway(routes);
   try {
-    return { out: payload(await client.callTool({ name, arguments: ["varity_deploy", "varity_deploy_template", "varity_deploy_agent"].includes(name) ? { confirm: true, ...args } : args })), calls: stub.calls };
+    return { out: payload(await client.callTool({ name, arguments: withAgreement(name, args) })), calls: stub.calls };
   } finally {
     stub.restore();
     await client.close();
@@ -169,7 +169,7 @@ test("an undeclared argument is refused with the accepted names", async () => {
   const result = await client.callTool({ name: "varity_deploy_status", arguments: { bogus: 1 } });
   await client.close();
   assert.equal(result.isError, true);
-  assert.match(result.content[0].text, /Unknown argument\. varity_deploy_status accepts only: deployment_id, path, limit/);
+  assert.match(result.content[0].text, /Unknown argument\. varity_deploy_status accepts only: deployment_id, deployment, path, limit/);
 });
 
 // FX-1 (#1107): producer bodies as captured, with `credit_policy` removed. LIVE_1_14_185 is

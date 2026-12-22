@@ -47,7 +47,7 @@ const base = {
   [DELETE]: [202, { status: "deleting", run_id: RUN_ID }],
 };
 
-async function remove(routes, deploymentArg = "my-site") {
+async function remove(routes, deploymentArg = "my-site", name = "varity_delete_deployment") {
   const calls = [];
   const original = globalThis.fetch;
   globalThis.fetch = async (url, init) => {
@@ -61,7 +61,7 @@ async function remove(routes, deploymentArg = "my-site") {
   const client = new Client({ name: "r1-delete", version: "1" });
   await client.connect(clientSide);
   try {
-    const result = await client.callTool({ name: "varity_delete_deployment", arguments: { deployment: deploymentArg } });
+    const result = await client.callTool({ name, arguments: typeof deploymentArg === "string" ? { deployment: deploymentArg } : deploymentArg });
     return { isError: Boolean(result.isError), out: JSON.parse(result.content[0].text), calls };
   } finally {
     await client.close();
@@ -167,6 +167,45 @@ test("ST-2: when the app delete is refused after the copy was queued, the error 
   assert.equal(isError, true);
   assert.equal(out.error.code, "deployment_delete_rejected");
   assert.match(out.error.message, /^The delete was refused\. Its private source copy is already queued for deletion and is removed once no deployment uses it\.$/);
+});
+
+test("2.3.31 live: a copy missing from a list up to 60 s old is found by reading again; one that stays unlisted is named, never left without a word", async () => {
+  const url = `https://github.com/${ORG}/${HEX_NAME}`;
+  const queued = {
+    [APPROVE]: [201, { approval_id: "apr_6" }], [HEX_QUEUE]: [202, { id: "job-6", status: "pending" }],
+    [DELETE]: [202, { status: "deleting", run_id: RUN_ID }],
+  };
+  let reads = 0;
+  const stale = await remove({ ...queued, [GET]: deployment(url), get [LIST]() { return hexListing(++reads < 3 ? [] : [hexRepo(HEX_NAME)]); } });
+  assert.equal(stale.out.data.source_copy, "deletion_queued", stale.out.message);
+  assert.ok(routes(stale.calls).indexOf(HEX_QUEUE) < routes(stale.calls).indexOf(DELETE));
+
+  const unlisted = await remove({ ...queued, [GET]: deployment(url), [LIST]: hexListing([]) });
+  assert.equal(unlisted.isError, false);
+  assert.ok(routes(unlisted.calls).includes(DELETE) && !routes(unlisted.calls).includes(APPROVE));
+  assert.equal(unlisted.out.data.source_copy, "not_listed");
+  assert.match(unlisted.out.message, /private repository, which was not deleted: .* wait a minute and call varity_delete_deployment again with "my-site" to delete that copy; .* made in the Varity dashboard is managed there/);
+
+  // The app is gone and its copy too: nothing remains to name.
+  const done = await remove({ ...queued, [GET]: [200, { deployment: { id: "d-1", app_name: "my-site", status: "deleted", source: { type: "repository", repository_url: url } } }], [LIST]: hexListing([]) });
+  assert.equal(done.out.data.source_copy, undefined);
+});
+
+test("the delete and status tools both take deployment and deployment_id; two different names delete nothing", async () => {
+  const byId = await remove(base, { deployment_id: "my-site" });
+  assert.equal(byId.isError, false);
+  assert.ok(routes(byId.calls).includes(DELETE));
+  assert.equal((await remove(base, { deployment: "my-site", deployment_id: "my-site" })).isError, false);
+  for (const args of [{}, { deployment: "my-site", deployment_id: "shop" }]) {
+    const { isError, out, calls } = await remove(base, args);
+    assert.equal(isError, true);
+    assert.equal(out.error.code, "INVALID_INPUT");
+    assert.equal(calls.length, 0);
+  }
+  for (const args of [{ deployment: "my-site" }, { deployment_id: "my-site" }]) {
+    const { out } = await remove(base, args, "varity_deploy_status");
+    assert.equal(out.data.deployment.id, "d-1", JSON.stringify(out));
+  }
 });
 
 test("SP-7: the delete tool and README say the private copy is deleted too", async () => {

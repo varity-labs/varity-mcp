@@ -24,7 +24,7 @@ delete process.env.VARITY_API_KEY;
 const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
 const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
 const { createVarityServer } = await import("../dist/server.js");
-const { DEPLOY_PRICE, PRICE_READ } = await import("./fixtures/priced-deploy.mjs");
+const { AGREED, DEPLOY_PRICE, PRICE_READ } = await import("./fixtures/priced-deploy.mjs");
 const { locatorName } = await import("../dist/tools/deploy-private-copy.js");
 
 const FIXTURE = JSON.parse(readFileSync(new URL("./fixtures/gateway-98042b77-source-revision.json", import.meta.url), "utf8"));
@@ -129,7 +129,7 @@ async function deploy(routes, { clock, args = {} } = {}) {
   const stub = stubGateway(routes, { clock });
   try {
     // A redeploy of a live app is a replacement the user has already agreed to (mcp#111); a new app's price is agreed with confirm.
-    const result = await client.callTool({ name: "varity_deploy", arguments: { path: dir, confirm: true, confirm_replace: true, ...args } });
+    const result = await client.callTool({ name: "varity_deploy", arguments: { path: dir, ...AGREED, confirm_replace: true, ...args } });
     return { isError: Boolean(result.isError), out: JSON.parse(result.content[0].text), calls: stub.calls };
   } finally {
     stub.restore();

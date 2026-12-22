@@ -18,14 +18,17 @@ delete process.env.VARITY_API_KEY;
 const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
 const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
 const { createVarityServer } = await import("../dist/server.js");
-const { DEPLOY_PRICE, PRICE_READ } = await import("./fixtures/priced-deploy.mjs");
+const { ElicitRequestSchema } = await import("@modelcontextprotocol/sdk/types.js");
+const { AGREED, DEPLOY_PRICE, PRICE_READ } = await import("./fixtures/priced-deploy.mjs");
 
 const RUN_ID = "19c9f0b2-5ffa-4391-a096-dd964787f929";
 
-async function run(args, routes) {
+async function run(args, routes, answer) {
   const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();
   await createVarityServer().connect(serverSide);
-  const client = new Client({ name: "replace-consent", version: "1" });
+  const client = new Client({ name: "replace-consent", version: "1" }, { capabilities: answer ? { elicitation: {} } : {} });
+  const asked = [];
+  if (answer) client.setRequestHandler(ElicitRequestSchema, async (request) => { asked.push(request.params.message); return answer; });
   await client.connect(clientSide);
   const calls = [];
   const original = globalThis.fetch;
@@ -37,8 +40,8 @@ async function run(args, routes) {
     return { ok: status >= 200 && status < 300, status, json: async () => body };
   };
   try {
-    const result = await client.callTool({ name: "varity_deploy", arguments: { confirm: true, ...args } });
-    return { out: JSON.parse(result.content[0].text), calls };
+    const result = await client.callTool({ name: "varity_deploy", arguments: { ...AGREED, ...args } });
+    return { out: JSON.parse(result.content[0].text), calls, asked };
   } finally {
     globalThis.fetch = original;
     await client.close();
@@ -96,9 +99,33 @@ test("#111: the confirmed call replaces the live app and sends the POST", async 
   assert.equal(calls.filter((call) => call === "POST /api/deployments").length, 1, calls.join(", "));
 });
 
+test("2.3.31 live: replacing a paid live app needs its price agreed, and a client with a dialog is always asked", async () => {
+  const REPO = { repo_url: "https://github.com/acme/app", app_name: "acme-app", confirm_replace: true };
+  const routes = {
+    "GET /api/deployments/acme-app": [200, { deployment: { ...LIVE.deployment, billing: { fixed_monthly_cost_usd: 14 } } }],
+    "POST /api/deployments": ACCEPTED,
+  };
+  const sent = ({ calls }) => calls.filter((call) => call === "POST /api/deployments").length;
+
+  const unseen = await run({ ...REPO, agreed_monthly_max_usd: undefined }, routes);
+  assert.equal(unseen.out.data.confirmation_required, true);
+  assert.match(unseen.out.message, /up to \$14\.00\/month .* with the same arguments, agreed_monthly_max_usd: 14 and confirm_replace: true\. Or pass a different app_name/);
+  assert.equal(sent(unseen), 0);
+  assert.equal(sent(await run({ ...REPO, agreed_monthly_max_usd: 7 }, routes)), 0, "a lower agreed price is not enough");
+  assert.equal(sent(await run({ ...REPO, agreed_monthly_max_usd: 14 }, routes)), 1);
+
+  const no = await run({ ...REPO, agreed_monthly_max_usd: 14 }, routes, { action: "decline" });
+  assert.match(no.asked[0], /already live at https:\/\/acme-app\.varity\.app\. .* Replace it\?$/);
+  assert.equal(no.out.error.code, "NOT_CONFIRMED");
+  assert.equal(sent(no), 0);
+  const yes = await run(REPO, routes, { action: "accept", content: { confirm: true } });
+  assert.equal(yes.asked.length, 1);
+  assert.equal(sent(yes), 1);
+});
+
 test("a deleted namesake permits one repo create without replacement consent", async () => {
   const { out, calls } = await run(
-    { repo_url: "https://github.com/acme/app", app_name: "acme-app", confirm: true },
+    { repo_url: "https://github.com/acme/app", app_name: "acme-app" },
     {
       [PRICE_READ]: DEPLOY_PRICE,
       "GET /api/deployments/acme-app": [200, {

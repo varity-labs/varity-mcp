@@ -55,6 +55,8 @@ const PAID_CREATES = [
   ], { [QUOTE]: [200, { quote_token: "aq1.token-abcdefgh" }] }],
 ];
 const REPO = { repo_url: "https://github.com/acme/app", app_name: "acme-app" };
+/** A client without a dialog that agrees to the prices `confirmation_required` gave. */
+const AGREED = { confirm: true, agreed_monthly_max_usd: 56.42, agreed_smallest_plan_usd: 7.31 };
 
 const DASHBOARD = "https://developer.store.varity.so/dashboard";
 const YES = { action: "accept", content: { confirm: true } };
@@ -106,7 +108,7 @@ test("finding 11: a client with a dialog asks the user the served price; only a 
   assert.equal(creates(no.calls), 0);
 });
 
-test("finding 11: a client with no dialog gets the price and confirmation_required; confirm: true then deploys", async () => {
+test("finding 11: a client with no dialog gets the price and confirmation_required; confirm: true with the agreed prices then deploys", async () => {
   const first = await call("varity_deploy", REPO);
   assert.equal(first.out.data.confirmation_required, true);
   assert.equal(first.out.data.sent, false);
@@ -114,7 +116,7 @@ test("finding 11: a client with no dialog gets the price and confirmation_requir
   assert.match(first.out.message, /Nothing has been sent yet\. .*, agreed_monthly_max_usd: 56\.42, agreed_smallest_plan_usd: 7\.31 and confirm: true\.$/);
   assert.equal(creates(first.calls), 0);
 
-  const second = await call("varity_deploy", { ...REPO, confirm: true });
+  const second = await call("varity_deploy", { ...REPO, ...AGREED });
   assert.equal(second.out.data.accepted, true);
   assert.equal(creates(second.calls), 1);
 });
@@ -176,7 +178,7 @@ test("with no served price nothing is asked, guessed or created, also with confi
 });
 
 test("an accepted new app states its price; a private repository asks once and carries it to the folder deploy", async () => {
-  const direct = await call("varity_deploy", { ...REPO, confirm: true });
+  const direct = await call("varity_deploy", { ...REPO, ...AGREED });
   assert.equal(direct.out.data.price.largest_plan_monthly_max_usd, 56.42);
   assert.match(direct.out.message, /Price: up to \$7\.31\/month .* on Starter, at most \$56\.42\/month on Pro/);
 
@@ -232,8 +234,9 @@ for (const [tool, args, create, terms, unpriced] of PAID_CREATES) {
       assert.equal(sent(calls), 0);
     }
 
-    const confirmed = await call(tool, { ...args, confirm: true });
-    assert.equal(sent(confirmed.calls), 1);
+    const unseen = await call(tool, { ...args, confirm: true });
+    assert.equal(unseen.out.message, first.out.message, "confirm: true alone, with no price from an earlier answer, is a first call");
+    assert.equal(sent(unseen.calls), 0);
 
     const stated = Object.fromEntries([...first.out.message.matchAll(/(agreed_\w+_usd): ([\d.]+)/g)].map(([, name, amount]) => [name, Number(amount)]));
     const agreed = await call(tool, { ...args, confirm: true, ...stated });
@@ -243,6 +246,8 @@ for (const [tool, args, create, terms, unpriced] of PAID_CREATES) {
       assert.equal(higher.out.data.confirmation_required, true, name);
       assert.ok(higher.out.message.startsWith(`The price is now above the agreed $${amount / 2}. `), higher.out.message);
       assert.equal(sent(higher.calls), 0);
+      const partly = await call(tool, { ...args, confirm: true, ...stated, [name]: undefined });
+      assert.equal(sent(partly.calls), 0, `every agreed price is needed: ${name}`);
     }
 
     const noPrice = await call(tool, { ...args, confirm: true }, unpriced);
@@ -323,7 +328,7 @@ async function openCall(args, options, route) {
     return { ok: status < 300, status, json: async () => body };
   };
   try {
-    seen.result = await client.callTool({ name: "varity_deploy", arguments: { app_name: "acme-app", confirm: true, ...args } }, undefined, options);
+    seen.result = await client.callTool({ name: "varity_deploy", arguments: { app_name: "acme-app", ...AGREED, ...args } }, undefined, options);
   } catch (err) {
     seen.ended = err;
   }
@@ -437,10 +442,9 @@ test("varity_redeploy asks first only when the app stops: with an attached datab
   const site = await call("varity_deploy", REPO, routes([200, { deployment: { id: "d1", status: "live", runtime: "static" } }]));
   assert.doesNotMatch(site.out.message, /unreachable|stops for a short time/, "a static site has no running copy to stop");
   const update = await call("varity_deploy", REPO, database);
-  assert.match(update.out.message, /Your app stops for a short time during the update\. .* kept only if the new version uses postgres too, and otherwise it can be deleted\. .* confirm_replace: true/);
-  assert.doesNotMatch(update.out.message, /Its data is kept\./, "a version without the database deletes it");
+  assert.match(update.out.message, /Your app stops for a short time during the update\. It stores data in postgres: Varity refuses a new version that leaves out postgres, and the app stays as it is\. .* confirm_replace: true/);
   const unknown = await call("varity_deploy", REPO, routes([200, { deployment: { id: "d1", status: "live", runtime: "dynamic", resource_profile: null } }]));
-  assert.match(unknown.out.message, /could not read whether it has a database/);
+  assert.match(unknown.out.message, /could not read whether it stores data in a database or object storage: if it does, Varity refuses a new version that leaves that out/);
 });
 
 test("a template that needs settings asks once, for the setting names and the price together", async () => {

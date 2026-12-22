@@ -20,7 +20,7 @@ delete process.env.VARITY_API_KEY;
 const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
 const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
 const { createVarityServer } = await import("../dist/server.js");
-const { DEPLOY_PRICE } = await import("./fixtures/priced-deploy.mjs");
+const { DEPLOY_PRICE, withAgreement } = await import("./fixtures/priced-deploy.mjs");
 
 const RUN = "19c9f0b2-5ffa-4391-a096-dd964787f929";
 
@@ -38,7 +38,7 @@ async function call(name, args, routes) {
     return { ok: status >= 200 && status < 300, status, json: async () => body };
   };
   try {
-    const result = await client.callTool({ name, arguments: name === "varity_deploy" ? { confirm: true, ...args } : args });
+    const result = await client.callTool({ name, arguments: withAgreement(name, args) });
     return { out: JSON.parse(result.content[0].text), isError: result.isError === true, calls };
   } finally {
     globalThis.fetch = original;

@@ -19,7 +19,7 @@ process.env.VARITY_DEPLOY_KEY = "deploy-key";
 const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
 const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
 const { createVarityServer } = await import("../dist/server.js");
-const { DEPLOY_PRICE, PRICE_READ } = await import("./fixtures/priced-deploy.mjs");
+const { DEPLOY_PRICE, PRICE_READ, withAgreement } = await import("./fixtures/priced-deploy.mjs");
 
 const RUN_ID = "19c9f0b2-5ffa-4391-a096-dd964787f929";
 const TEMPLATE = { id: "demo", name: "Demo", private: false, required_env: [], requiredEnv: [], pricing: { monthlyUsd: 14 }, certification: { state: "certified" } };
@@ -68,7 +68,7 @@ async function callTool(routes, name, args) {
   const client = new Client({ name: "idempotency-test", version: "1" });
   await client.connect(clientSide);
   try {
-    const result = await client.callTool({ name, arguments: ["varity_deploy", "varity_deploy_template", "varity_deploy_agent"].includes(name) ? { confirm: true, ...args } : args });
+    const result = await client.callTool({ name, arguments: withAgreement(name, args) });
     return { out: JSON.parse(result.content[0].text), calls: stub.calls, spawned: existsSync(trap.marker) };
   } finally {
     await client.close();
