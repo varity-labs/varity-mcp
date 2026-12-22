@@ -1,6 +1,6 @@
 // Ported from varity-mcp PRs #21 and #32 (old history): local build/dev tools
 // name the real cause instead of a vague failure.
-import { test } from "node:test";
+import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,7 +8,9 @@ import { join } from "node:path";
 import { readFileSync } from "node:fs";
 
 // dev-server keeps a registry under ~/.varitykit; a start in this file must not write the real one.
-process.env.HOME = mkdtempSync(join(tmpdir(), "devhome-"));
+const home = mkdtempSync(join(tmpdir(), "devhome-"));
+process.env.HOME = home;
+after(() => rmSync(home, { recursive: true, force: true }));
 
 test("a Bus error during the build is reported as running out of memory", () => {
   const source = readFileSync(new URL("../src/tools/build.ts", import.meta.url), "utf8");
@@ -89,10 +91,13 @@ test("varity_dev_server starts a workspace package that has no local node_module
     const app = join(root, "packages", "web");
     mkdirSync(app, { recursive: true });
     writeFileSync(join(app, "package.json"), JSON.stringify({ scripts: { dev: "next dev" } }));
+    const startedAt = Date.now();
     const result = await handler({ action: "start", path: app, port: 38617 });
     const text = result.content.map((c) => c.text).join("\n");
     // The pre-checks pass; the stub then exits at once, so the start itself reports START_FAILED.
     assert.doesNotMatch(text, /MISSING_DEPS/);
+    assert.match(text, /START_FAILED/);
+    assert.ok(Date.now() - startedAt < 2900, "an exit is reported when it happens, not after the full wait");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
