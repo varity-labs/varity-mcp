@@ -2,6 +2,7 @@ import { realpath, readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { askUser } from "../utils/ask-user.js";
 import { errorResponse, successResponse } from "../utils/responses.js";
 
 /**
@@ -151,19 +152,11 @@ export async function confirmSend(
   server: McpServer, keys: readonly string[], target: string, confirm: boolean | undefined, note = "The app will restart."
 ) {
   const question = `Set ${keys.join(", ")} on ${target}? ${note}`;
-  if (server.server.getClientCapabilities()?.elicitation) {
-    try {
-      const answer = await server.server.elicitInput({
-        message: question,
-        requestedSchema: { type: "object", properties: { confirm: { type: "boolean", title: "Yes, set these and restart the app" } }, required: ["confirm"] },
-      });
-      if (answer.action === "accept" && answer.content?.confirm === true) return null;
-      return errorResponse("ENV_NOT_CONFIRMED", "The user did not confirm, so nothing was sent.", "Ask the user before trying again.");
-    } catch {
-      // A client that advertises elicitation but fails to answer falls back to confirm: true.
-    }
+  const answer = await askUser(server, question, "Yes, set these and restart the app");
+  if (answer === "no") {
+    return errorResponse("ENV_NOT_CONFIRMED", "The user did not confirm, so nothing was sent.", "Ask the user before trying again.");
   }
-  if (confirm === true) return null;
+  if (answer === "yes" || confirm === true) return null;
   return successResponse(
     { confirmation_required: true, keys: [...keys], target, sent: false },
     `${question} Nothing has been sent yet. Ask the user; if they agree, call this tool again with the same arguments and confirm: true.`

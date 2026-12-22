@@ -6,10 +6,12 @@ import { INFRASTRUCTURE } from "../utils/endpoints.js";
 import { withoutValues } from "../utils/redact.js";
 import { ENV_KEY, projectEnvReader, type ProjectEnvReader } from "./env-file.js";
 import { deploymentRef } from "../utils/deployment-ref.js";
+import { restartHold } from "./deploy-price.js";
 
-/** Said before and after every env change: it restarts the app (V9-1/V9-3). */
-export const RESTART_NOTE =
-  "Your app restarts to use the new settings. Restarting may temporarily hold additional balance until billing settles.";
+/** Said before and after every env change: it restarts the app (V9-1/V9-3), and what that holds from the balance. */
+export function restartNote(billing: Record<string, unknown> | null | undefined): string {
+  return `Your app restarts to use the new settings. ${restartHold(billing)}`;
+}
 
 /**
  * `varity_set_env` (stdio only): reads the named settings from the project's
@@ -24,8 +26,10 @@ export async function setEnv(
   read_: ProjectEnvReader, deployment: string, projectPath: string, envFile: string, keys: string[], confirm: boolean | undefined
 ) {
   // Read the app first (J-19): a static site has no settings, so nothing is asked or sent.
+  let note = restartNote(null);
   try {
     const app = await getDeployment(deployment);
+    note = restartNote(app.billing);
     if (app.runtime === "static") {
       return errorResponse(
         "STATIC_SITE_HAS_NO_SETTINGS",
@@ -43,12 +47,12 @@ export async function setEnv(
     }
     // Any other read failure: the send path below still refuses safely.
   }
-  const read = await read_(projectPath, envFile, keys, deployment, confirm, RESTART_NOTE);
+  const read = await read_(projectPath, envFile, keys, deployment, confirm, note);
   if (!read.ok) return read.response;
-  return withoutValues(await sendEnv(deployment, read.env, keys), Object.values(read.env));
+  return withoutValues(await sendEnv(deployment, read.env, keys, note), Object.values(read.env));
 }
 
-async function sendEnv(deployment: string, env: Record<string, string>, keys: string[]) {
+async function sendEnv(deployment: string, env: Record<string, string>, keys: string[], note: string) {
   try {
     const accepted = await updateDeploymentEnv(deployment, env);
     const count = keys.length;
@@ -61,7 +65,7 @@ async function sendEnv(deployment: string, env: Record<string, string>, keys: st
         run_id: accepted.run_id ?? null,
         total_keys: accepted.env?.count ?? null,
       },
-      `Saved ${count} setting${count === 1 ? "" : "s"} (${[...keys].sort().join(", ")}) on ${deployment}. ${RESTART_NOTE} ` +
+      `Saved ${count} setting${count === 1 ? "" : "s"} (${[...keys].sort().join(", ")}) on ${deployment}. ${note} ` +
         "Check progress with varity_deploy_status."
     );
   } catch (err) {
@@ -116,8 +120,9 @@ export function registerSetEnvTool(server: McpServer): void {
         "Set environment variables (settings such as API keys) on a deployed app from the project's own .env file. " +
         "Pass the app, the project folder and the setting NAMES; the values are read from the file on this computer and " +
         "never go through chat. Never ask the user to type a value into chat: ask them to put it in .env. " +
-        "Before calling, tell the user the setting names, that the app restarts, and that restarting may temporarily hold additional balance until billing settles; ask them to confirm all three. " +
-        "The user is asked to confirm the names, the restart and the possible additional hold before anything is sent. " +
+        "After the change the app restarts. " +
+        "Before anything is sent, the user is asked to confirm the setting names, the restart and the balance hold: the question states the amount Varity holds for the app and when it is released. " +
+        "If the answer is confirmation_required, show the user that question about the names, the restart and the hold, and call again with confirm: true only if they agree. " +
         "Call it once; do not repeat it on a timeout (check varity_deploy_status instead).",
       inputSchema: {
         deployment: deploymentRef()
@@ -138,7 +143,7 @@ export function registerSetEnvTool(server: McpServer): void {
         confirm: z
           .boolean()
           .optional()
-          .describe("Set to true only after the user agreed to the setting names, the restart and the possible additional hold (needed when this editor cannot ask the user itself)."),
+          .describe("Set to true only after the user agreed to the setting names, the restart and the balance hold (needed when this editor cannot ask the user itself)."),
       },
     },
     async ({ deployment, path, keys, env_file, confirm }) =>

@@ -48,7 +48,7 @@ async function call(name, args, routes, shared) {
     return { ok: status >= 200 && status < 300, status, json: async () => body };
   };
   try {
-    const result = await client.callTool({ name, arguments: args });
+    const result = await client.callTool({ name, arguments: name === "varity_deploy" ? { confirm: true, ...args } : args });
     return { out: JSON.parse(result.content[0].text), size: Buffer.byteLength(result.content[0].text), structured: result.structuredContent };
   } finally {
     globalThis.fetch = original;
@@ -239,18 +239,12 @@ test("T2: varity_login's description is true in both states: browser when switch
   assert.match(d, /never (?:typed|pasted) into (?:the )?chat|Never ask the user to (?:type|paste) a key/i);
 });
 
-test("J-22: FX2 restart consent states a possible hold without an unsupported amount or settlement deadline", async () => {
-  const { RESTART_NOTE } = await import("../dist/tools/set-env.js");
+test("J-22, ux402 finding 12: no copy says a restart may hold an unstated amount", async () => {
   const client = await connect();
-  const tool = (await client.listTools()).tools.find((t) => t.name === "varity_set_env");
+  const { tools } = await client.listTools();
   await client.close();
-  for (const text of [RESTART_NOTE, tool.description]) {
-    assert.match(text, /restarting may temporarily hold additional balance until billing settles/i, text);
-    assert.doesNotMatch(text, /one more month|another month|usually within \d+ minutes|few minutes|up to one month/i, text);
-  }
   const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
-  assert.match(readme, /restarting may temporarily hold additional balance until billing settles/i);
-  assert.doesNotMatch(readme, /maximum for a few minutes/);
+  for (const text of [JSON.stringify(tools), readme]) assert.doesNotMatch(text, /may temporarily hold additional balance/i);
 });
 
 test("F4: machines text is one short line per machine; full records only in structured data, bounded at limit 100", async () => {

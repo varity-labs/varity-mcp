@@ -893,7 +893,11 @@ export async function deleteMachine(
  * no key it stays anonymous and needs no sign-in. A rejected key is the
  * standard `invalid_api_key` refusal, never retried anonymously.
  */
-export async function getPublicProfilePricing(profile: string | undefined): Promise<Record<string, unknown>> {
-  const qs = profile ? `?profile=${encodeURIComponent(profile)}` : "";
-  return sendRequest<Record<string, unknown>>("GET", `/api/pricing${qs}`, { keyOptional: true });
+export async function getPublicProfilePricing(
+  profile: string | undefined,
+  options: { persistent_gb?: number; preset?: string } = {}
+): Promise<Record<string, unknown>> {
+  const query = new URLSearchParams();
+  for (const [name, value] of Object.entries({ profile, ...options })) if (value) query.set(name, String(value));
+  return sendRequest<Record<string, unknown>>("GET", `/api/pricing${query.size ? `?${query}` : ""}`, { keyOptional: true });
 }

@@ -83,7 +83,7 @@ export interface FolderDeploy {
   why: string;
   /** `Date.now()` when the tool call began; every deadline counts from it. */
   startedAt: number;
-  /** mcp#111: runs after the folder is read (and packed) and before anything is sent. */
+  /** The price and replacement consent: runs after the folder is read (and packed) and before anything is sent. */
   consent?: () => Promise<ToolResult | null>;
 }
 

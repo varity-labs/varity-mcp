@@ -37,7 +37,7 @@ async function call(name, args, routes) {
     return { ok: status >= 200 && status < 300, status, json: async () => body };
   };
   try {
-    const result = await client.callTool({ name, arguments: args });
+    const result = await client.callTool({ name, arguments: name === "varity_deploy" ? { confirm: true, ...args } : args });
     return { out: JSON.parse(result.content[0].text), isError: result.isError === true, calls };
   } finally {
     globalThis.fetch = original;

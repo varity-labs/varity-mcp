@@ -9,6 +9,9 @@ import { INFRASTRUCTURE } from "../utils/endpoints.js";
 
 interface DocSection {
   title: string;
+  /** The page the section is on; the docs home for text before the first page. */
+  page: string;
+  url: string;
   body: string;
 }
 
@@ -53,23 +56,35 @@ async function getDocSections(): Promise<DocSection[]> {
   return [];
 }
 
-/** Split a markdown doc into (heading, body) sections on `#`/`##` headers. */
+/**
+ * Split the docs into sections on `#` to `###` headings. A `#` line inside a
+ * code fence is a shell comment, not a heading. Each page starts with a heading
+ * followed by its `URL:` line; every section below keeps that page's address.
+ */
 function splitIntoSections(markdown: string): DocSection[] {
-  const lines = markdown.split("\n");
   const sections: DocSection[] = [];
   let title = "Documentation";
+  let page = title;
+  let url: string = INFRASTRUCTURE.DOCS;
   let body: string[] = [];
+  let fence: string | null = null;
   const flush = () => {
     const text = body.join("\n").trim();
-    if (text) sections.push({ title, body: text });
+    if (text) sections.push({ title, page, url, body: text });
     body = [];
   };
-  for (const line of lines) {
-    const h = line.match(/^#{1,3}\s+(.*)$/);
-    if (h) {
+  for (const line of markdown.split("\n")) {
+    const mark = /^\s*(```|~~~)/.exec(line)?.[1];
+    if (mark && (fence === null || fence === mark)) fence = fence ? null : mark;
+    const heading = fence || mark ? null : /^#{1,3}\s+(.*)$/.exec(line);
+    const address = fence ? null : /^URL:\s+(https:\/\/\S+)\s*$/.exec(line);
+    if (heading) {
       flush();
-      title = h[1]!.trim();
-    } else {
+      title = heading[1]!.trim();
+    } else if (address && address[1]!.startsWith(`${INFRASTRUCTURE.DOCS}/`)) {
+      url = address[1]!;
+      page = title;
+    } else if (line.trim() !== "---") {
       body.push(line);
     }
   }
@@ -77,17 +92,37 @@ function splitIntoSections(markdown: string): DocSection[] {
   return sections;
 }
 
-/** Simple relevance score: query words weighted in the heading, then the body. */
-function scoreSection(section: DocSection, queryWords: string[]): number {
-  const title = section.title.toLowerCase();
-  const body = section.body.toLowerCase();
-  let score = 0;
-  for (const w of queryWords) {
-    if (w.length < 3) continue;
-    if (title.includes(w)) score += 8;
-    if (body.includes(w)) score += 2;
-  }
-  return score;
+/** Words that say nothing about the subject of a question. */
+const COMMON_WORDS = new Set(["and", "are", "can", "does", "for", "from", "get", "how", "into", "the", "this", "use", "using", "what", "when", "where", "with", "you", "your", "varity"]);
+
+function subjectWords(query: string): string[] {
+  const words = query.toLowerCase().match(/[a-z0-9]{2,}/g) ?? [];
+  const subject = words.filter((word) => word.length > 2 && !COMMON_WORDS.has(word));
+  return [...new Set(subject.length ? subject : words)];
+}
+
+/** Where the user's code is. A section about another source cannot do what was asked. */
+const SOURCE_WORDS = ["folder", "directory", "repository", "repo", "image"];
+
+/**
+ * Sections in order of how many asked words they cover, then of whether a
+ * title names them. When the question names where the code is ("from a
+ * folder"), only sections that mention that source are answers.
+ */
+function rankSections(sections: DocSection[], words: string[]): Array<DocSection & { covered: string[] }> {
+  const source = SOURCE_WORDS.find((word) => words.includes(word));
+  return sections
+    .map((section) => {
+      const [title, page, body] = [section.title, section.page, section.body].map((text) => text.toLowerCase());
+      const covered = words.filter((word) => `${title}\n${page}\n${body}`.includes(word));
+      const weight = covered.reduce(
+        (sum, word) => sum + (title!.includes(word) ? 8 : 0) + (page!.includes(word) ? 4 : 0) + (body!.includes(word) ? 2 : 0),
+        0
+      );
+      return { ...section, covered, weight };
+    })
+    .filter((section) => section.covered.length > 0 && (!source || section.covered.includes(source)))
+    .sort((a, b) => b.covered.length - a.covered.length || b.weight - a.weight);
 }
 
 export function registerSearchDocsTool(server: McpServer): void {
@@ -122,29 +157,34 @@ export function registerSearchDocsTool(server: McpServer): void {
           );
         }
 
-        const queryWords = query.toLowerCase().split(/\s+/);
-        const scored = sections
-          .map((s) => ({ ...s, score: scoreSection(s, queryWords) }))
-          .filter((s) => s.score > 0)
-          .sort((a, b) => b.score - a.score)
-          .slice(0, maxResults);
+        const words = subjectWords(query);
+        const matched = rankSections(sections, words).slice(0, maxResults);
 
-        if (!scored.length) {
+        if (!matched.length) {
           return successResponse(
             { results: [], query, docsUrl: INFRASTRUCTURE.DOCS },
             `No matches for "${query}". Browse the full docs at ${INFRASTRUCTURE.DOCS}`
           );
         }
 
-        const results = scored.map((s) => ({
-          title: s.title,
-          url: INFRASTRUCTURE.DOCS,
-          content: s.body.slice(0, 1200),
-        }));
+        // A result that leaves part of the question out says so, so it is not read as the answer.
+        const results = matched.map((section) => {
+          const missing = words.filter((word) => !section.covered.includes(word));
+          return {
+            title: section.title,
+            page: section.page,
+            url: section.url,
+            content: section.body.slice(0, 1200),
+            ...(missing.length ? { does_not_mention: missing } : {}),
+          };
+        });
+        const partial = matched.every((section) => section.covered.length < words.length);
 
         return successResponse(
           { results, query, totalResults: results.length, docsUrl: INFRASTRUCTURE.DOCS },
-          `Found ${results.length} result(s) for "${query}"`
+          partial
+            ? `No page section covers all of "${query}". These ${results.length} are the closest; each names the words it does not mention, so check it does what was asked before you use it.`
+            : `Found ${results.length} result(s) for "${query}"`
         );
       } catch (error) {
         return errorResponse(

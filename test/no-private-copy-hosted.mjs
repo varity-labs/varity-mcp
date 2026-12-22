@@ -71,7 +71,7 @@ test("hosted route off: folder-deploy results promise no private copy and end in
         const [status, body] = routes[route] ?? lookup ?? [404, { code: "not_found", message: "Not found" }];
         return { ok: status >= 200 && status < 300, status, headers: { get: () => null }, json: async () => body };
       };
-      const result = await client.callTool({ name: "varity_deploy", arguments: args });
+      const result = await client.callTool({ name: "varity_deploy", arguments: { confirm: true, ...args } });
       const out = JSON.parse(result.content[0].text);
       assert.doesNotMatch(JSON.stringify(result), PRIVATE_COPY, JSON.stringify(args));
       assert.ok(out.error.message.includes(CHAT_AND_BUILD_URL), out.error.message);

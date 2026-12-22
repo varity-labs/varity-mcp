@@ -1,0 +1,180 @@
+/**
+ * ux402 findings 11 and 13-15: a new app is created only after the user agreed
+ * to its served price; repo copy, docs search and plain HTML folders give an
+ * answer that works.
+ */
+import assert from "node:assert/strict";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+
+process.env.VARITY_GATEWAY_URL = "https://gw.test";
+process.env.VARITY_DEPLOY_KEY = "deploy-key";
+process.env.HOME = mkdtempSync(join(tmpdir(), "varity-price-"));
+delete process.env.VARITY_API_KEY;
+
+const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
+const { ElicitRequestSchema } = await import("@modelcontextprotocol/sdk/types.js");
+const { createVarityServer } = await import("../dist/server.js");
+
+const CREATE = "POST /api/deployments";
+/** Prices no code could hold as a constant: the text must carry what the API served. */
+const PRICES = {
+  "GET /api/deployments/acme-app": [404, { code: "deployment_not_found", message: "none" }],
+  "GET /api/pricing?profile=web-app": [200, { monthly_max_usd: 7.31, preset: { id: "starter", name: "Starter" } }],
+  "GET /api/pricing?profile=web-app&preset=pro": [200, { monthly_max_usd: 56.42, preset: { id: "pro", name: "Pro" } }],
+  "GET /api/pricing?profile=static-site": [200, { monthly_max_usd: 1.17, quote_scope: "account" }],
+  [CREATE]: [202, { id: "d1", app_name: "acme-app", status: "deploying", run_id: "19c9f0b2-5ffa-4391-a096-dd964787f929" }],
+};
+const REPO = { repo_url: "https://github.com/acme/app", app_name: "acme-app" };
+
+/** `answer`: how the client's dialog replies; without it the client has no dialog. */
+async function call(name, args, routes = {}, answer) {
+  const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();
+  await createVarityServer().connect(serverSide);
+  const client = new Client({ name: "price", version: "1" }, { capabilities: answer ? { elicitation: {} } : {} });
+  const asked = [];
+  if (answer) client.setRequestHandler(ElicitRequestSchema, async (request) => { asked.push(request.params.message); return answer; });
+  await client.connect(clientSide);
+  const calls = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    const { pathname, search } = new URL(url);
+    const route = `${init.method ?? "GET"} ${pathname}${search}`;
+    calls.push(route);
+    const [status, body] = { ...PRICES, ...routes }[route] ?? [404, { code: "not_found" }];
+    return { ok: status < 300, status, json: async () => body, text: async () => body };
+  };
+  try {
+    return { out: JSON.parse((await client.callTool({ name, arguments: args })).content[0].text), calls, asked };
+  } finally {
+    globalThis.fetch = original;
+    await client.close();
+  }
+}
+
+const creates = (calls) => calls.filter((route) => route === CREATE).length;
+
+function assertStatesPrice(text) {
+  assert.match(text, /^Deploy acme-app\?/);
+  assert.match(text, /up to \$7\.31\/month .*smallest plan \(Starter\)/);
+  assert.match(text, /largest \(Pro\) is up to \$56\.42\/month/);
+  assert.match(text, /static site .* costs \$1\.17\/month on this account/);
+  assert.match(text, /Billing starts when the app is live/);
+  assert.match(text, /holds one month's maximum .* \(\$7\.31 on Starter\)\. .* released .* usually within 20 minutes after the app stops/);
+}
+
+test("finding 11: a client with a dialog asks the user the served price; only a yes creates the app", async () => {
+  const yes = await call("varity_deploy", REPO, {}, { action: "accept", content: { confirm: true } });
+  assert.equal(yes.asked.length, 1);
+  assertStatesPrice(yes.asked[0]);
+  assert.equal(creates(yes.calls), 1, yes.calls.join(", "));
+
+  const no = await call("varity_deploy", REPO, {}, { action: "decline" });
+  assert.equal(no.out.error.code, "DEPLOY_NOT_CONFIRMED");
+  assert.equal(creates(no.calls), 0);
+});
+
+test("finding 11: a client with no dialog gets the price and confirmation_required; confirm: true then deploys", async () => {
+  const first = await call("varity_deploy", REPO);
+  assert.equal(first.out.data.confirmation_required, true);
+  assert.equal(first.out.data.sent, false);
+  assertStatesPrice(first.out.message);
+  assert.match(first.out.message, /Nothing has been sent yet\. .* confirm: true\.$/);
+  assert.equal(creates(first.calls), 0);
+
+  const second = await call("varity_deploy", { ...REPO, confirm: true });
+  assert.equal(second.out.data.accepted, true);
+  assert.equal(creates(second.calls), 1);
+});
+
+test("finding 11: a call that already confirms is not asked again, dialog or not", async () => {
+  for (const args of [{ confirm: true }, { confirm_replace: true }]) {
+    const { calls, asked } = await call("varity_deploy", { ...REPO, ...args }, {}, { action: "decline" });
+    assert.equal(asked.length, 0);
+    assert.equal(creates(calls), 1);
+  }
+  const live = { "GET /api/deployments/acme-app": [200, { deployment: { id: "d1", status: "live", billing: { fixed_monthly_cost_usd: 14 } } }] };
+  const unasked = await call("varity_deploy", { ...REPO, confirm: true }, live);
+  assert.equal(unasked.out.data.live, true, "agreeing to a price is not agreeing to replace a live app");
+  assert.match(unasked.out.message, /\$14\.00 for this app/);
+  assert.equal(creates(unasked.calls), 0);
+});
+
+test("finding 11: with no served price nothing is asked, guessed or created", async () => {
+  const { out, calls, asked } = await call("varity_deploy", REPO, { "GET /api/pricing?profile=web-app": [503, { code: "x" }] }, { action: "accept", content: { confirm: true } });
+  assert.equal(out.success, false);
+  assert.match(out.error.message, /Nothing was deployed or charged\.$/);
+  assert.equal(asked.length + creates(calls), 0);
+});
+
+test("finding 13: varity_create_repo does not say a deploy needs a repository", async () => {
+  const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();
+  await createVarityServer().connect(serverSide);
+  const client = new Client({ name: "price", version: "1" });
+  await client.connect(clientSide);
+  const { description } = (await client.listTools()).tools.find((tool) => tool.name === "varity_create_repo");
+  await client.close();
+  assert.doesNotMatch(description, /call this before varity_deploy/);
+  assert.match(description, /varity_deploy also takes a local project folder/);
+});
+
+const DOCS = `# Varity Docs
+
+## Deploy Command
+
+URL: https://docs.varity.so/cli/deploy/
+Description: Deploy from GitHub.
+
+Deploy a static website:
+
+\`\`\`bash
+# Deploy from the folder of a GitHub checkout, static website
+varitykit app deploy
+\`\`\`
+
+### Static Websites
+
+Deploy static websites with the CLI.
+
+---
+
+## Deploy From Your Editor
+
+URL: https://docs.varity.so/guides/editor/
+
+Your editor can deploy a project folder.
+`;
+
+test("finding 14: docs results carry their page's address, and one about another source is not an answer", async () => {
+  const { out } = await call("varity_search_docs", { query: "deploy a static website from a folder" }, {
+    "GET /llms-full.txt": [200, DOCS],
+  });
+  const { results } = out.data;
+  assert.ok(results.length > 0);
+  for (const result of results) {
+    assert.match(result.url, /^https:\/\/docs\.varity\.so\/(cli\/deploy|guides\/editor)\/$/);
+    assert.doesNotMatch(result.title, /^Deploy from the folder/, "a shell comment is not a heading");
+    assert.match(`${result.title} ${result.content}`, /folder/i);
+  }
+  const editor = results.find((result) => result.url.endsWith("/guides/editor/"));
+  assert.deepEqual(editor.does_not_mention, ["static", "website"]);
+});
+
+test("finding 15: a plain HTML folder is told it needs no server or build, not to install dependencies", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "varity-html-"));
+  writeFileSync(join(dir, "index.html"), "<h1>hi</h1>");
+  const server = (await call("varity_dev_server", { action: "start", path: dir })).out;
+  assert.equal(server.success, true);
+  assert.equal(server.data.running, false);
+  assert.match(server.data.url, /^file:\/\/.*\/index\.html$/);
+  assert.match(server.message, /varity_open_browser.*varity_deploy/);
+  assert.doesNotMatch(server.message, /varity_install_deps/);
+  const build = (await call("varity_build", { path: dir })).out;
+  assert.equal(build.data.build_needed, false);
+
+  const empty = (await call("varity_dev_server", { action: "start", path: mkdtempSync(join(tmpdir(), "varity-none-")) })).out;
+  assert.equal(empty.error.code, "NO_DEV_SERVER");
+});

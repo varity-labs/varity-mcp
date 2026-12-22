@@ -208,6 +208,17 @@ or release state.
   call, never derived from the request. A 504 `deploy_acceptance_unconfirmed`
   is resent exactly once with the same key; any other failure, or a second
   504, is returned unchanged.
+- `varity_deploy` creates nothing paid without consent: the `deployConsent`
+  gate runs where the replacement gate below runs, before the first create or
+  upload request. For a new app it reads the price from `GET /api/pricing`
+  (`src/tools/deploy-price.ts`: smallest and largest plan with the asked
+  storage, and the account's static-site price for code) and states it with
+  when billing starts and what is held. A client that supports elicitation asks
+  the user; any other gets `confirmation_required` with that text and sends
+  nothing until `confirm: true`. A call that already carries `confirm: true`, or
+  `confirm_replace: true`, is not asked again. A price that cannot be read
+  sends nothing. The hold text for a live app comes from its served `billing`,
+  and `varity_set_env` uses the same text (`restartHold`).
 - `varity_deploy` refuses to replace a live app name without consent: the
   `replaceConsent` gate (after the local caps, before the first request, on the
   repo/image path and every folder path) returns `confirmation_required` and

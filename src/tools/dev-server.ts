@@ -4,8 +4,10 @@ import { createServer as createNetServer } from "node:net";
 import { access, readFile, writeFile, mkdir, stat, lstat } from "node:fs/promises";
 import { resolve, join, dirname } from "node:path";
 import { homedir } from "node:os";
+import { pathToFileURL } from "node:url";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { successResponse, errorResponse } from "../utils/responses.js";
+import { PLAIN_HTML, plainHtmlPage } from "../utils/plain-html.js";
 
 /**
  * Persist the chosen port to varity.config.json so subsequent starts
@@ -177,7 +179,23 @@ export function registerDevServerTool(server: McpServer): void {
         // Pre-flight: check node_modules exists so we give a specific error
         // instead of a cryptic "process exited immediately" message. A workspace
         // package may have none of its own, so the project or any ancestor counts.
+        const page = await plainHtmlPage(projectPath);
+        if (page) {
+          const preview = pathToFileURL(page).href;
+          return successResponse(
+            { running: false, server_needed: false, framework: "static", url: preview },
+            `${PLAIN_HTML} There is nothing to install, build or start. ` +
+              `To preview it, open the page itself: varity_open_browser({ url: "${preview}" }). To put it online, call varity_deploy with path "${projectPath}".`
+          );
+        }
         if (!(await nearestNodeModules(projectPath))) {
+          if (!(await exists(join(projectPath, "package.json")))) {
+            return errorResponse(
+              "NO_DEV_SERVER",
+              `There is no package.json in ${projectPath}, so this tool has no dev server to start.`,
+              "Check the path is the project's own folder. If the app runs another way (for example a Python app), start it with its own command."
+            );
+          }
           return errorResponse(
             "MISSING_DEPS",
             "node_modules not found in the project directory or any parent directory.",

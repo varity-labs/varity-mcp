@@ -10,7 +10,9 @@ import {
   VarityPublicApiError,
 } from "../utils/public-api.js";
 import { acceptanceSummary, checkStatusAction, lifecycleAcceptance, startUnconfirmed } from "../utils/lifecycle-acceptance.js";
+import { askUser } from "../utils/ask-user.js";
 import type { CollectedFolder, PackedFolder } from "./pack.js";
+import { newAppQuestion, readDeployPrice, restartHold, type DeployPrice } from "./deploy-price.js";
 import { appLookupRefusal, deployPrivateCopy, type FolderDeploy } from "./deploy-private-copy.js";
 import {
   ARCHIVE_REFUSALS,
@@ -291,15 +293,15 @@ function folderName(folder: string): string {
  * before any create or upload. Only a served `deployment_not_found` proves no
  * app exists; every other read failure is an unread answer and sends nothing.
  */
-async function replaceConsent(appName: string, confirmReplace: boolean | undefined, folder = false) {
+async function replaceConsent(appName: string, folder: boolean) {
   try {
     const existing = await getDeployment(appName);
     const live = !existing.deleted_at && existing.status !== "deleting" && existing.status !== "deleted";
-    if (!live || confirmReplace === true) return null;
+    if (!live) return null;
     return successResponse(
       { confirmation_required: true, app_name: appName, live: true, sent: false },
       `An app named ${appName} is already live at ${existing.public_url ?? existing.url ?? "its current address"}. ` +
-        "Deploying replaces its current code and starts a new run; it may temporarily hold additional balance until billing settles. " +
+        `Deploying replaces its current code and starts a new run at the same price, unless the new code needs another plan. ${restartHold(existing.billing)} ` +
         "Nothing has been sent yet. Call varity_deploy again with confirm_replace: true to update it, or pass a different app_name."
     );
   } catch (err) {
@@ -318,6 +320,50 @@ async function replaceConsent(appName: string, confirmReplace: boolean | undefin
       "Retry the deploy. If it keeps failing, check varity_deploy_status or try again shortly."
     );
   }
+}
+
+/** The user's answers a deploy call carries, and what its price depends on. */
+interface Consent {
+  confirm?: boolean;
+  confirmReplace?: boolean;
+  image: boolean;
+  volumeGb?: number;
+}
+
+/**
+ * Consent before anything is created or uploaded; null when the deploy may go
+ * on. `confirm_replace: true` settles both questions, as it did before new
+ * apps were asked about. Otherwise a live app asks to be replaced, and a new
+ * app states its served price and asks: in the client's own dialog when it has
+ * one, else as `confirmation_required`, answered by `confirm: true`.
+ */
+async function deployConsent(server: McpServer, appName: string, consent: Consent, folder = false) {
+  const live = await replaceConsent(appName, folder);
+  if (live && "isError" in live && live.isError) return live;
+  if (consent.confirmReplace === true) return null;
+  if (live) return live;
+  if (consent.confirm === true) return null;
+  let price: DeployPrice;
+  try {
+    price = await readDeployPrice(consent.image, consent.volumeGb);
+  } catch (err) {
+    const refused = err instanceof VarityPublicApiError && err.status !== undefined && err.status < 500 ? err : null;
+    return errorResponse(
+      refused?.code ?? "PRICE_UNAVAILABLE",
+      `${refused?.message ?? "Varity could not read the price of this deploy."} Nothing was deployed or charged.`,
+      refused?.action ?? "Call varity_deploy again in a minute."
+    );
+  }
+  const question = newAppQuestion(appName, price, consent.volumeGb);
+  const answer = await askUser(server, question, "Yes, deploy it and start billing");
+  if (answer === "yes") return null;
+  if (answer === "no") {
+    return errorResponse("DEPLOY_NOT_CONFIRMED", "The user did not confirm, so nothing was deployed or charged.", "Ask the user before trying again.");
+  }
+  return successResponse(
+    { confirmation_required: true, app_name: appName, live: false, sent: false, price },
+    `${question} Nothing has been sent yet. Ask the user; if they agree, call varity_deploy again with the same arguments and confirm: true.`
+  );
 }
 
 export function registerDeployTool(server: McpServer, localSource?: LocalSource): void {
@@ -378,19 +424,26 @@ export function registerDeployTool(server: McpServer, localSource?: LocalSource)
             "Absolute container path to mount the persistent volume (e.g. '/data', '/home/node/.n8n'). " +
             "Requires volume_size."
           ),
+        confirm: z
+          .boolean()
+          .optional()
+          .describe(
+            "Set to true only after the user agreed to the price this tool stated for a new app. " +
+            "Without it, a new app is not created: the user is asked first, or the answer is confirmation_required with the price."
+          ),
         confirm_replace: z
           .boolean()
           .optional()
           .describe(
             "Set to true only after the user agrees to replace the app that already uses this app_name: " +
-            "deploying to a live app name starts a new run on it and may temporarily hold additional balance until billing settles. " +
+            "deploying to a live app name starts a new run on it. " +
             "Without it, a deploy to a live app name returns confirmation_required and sends nothing."
           ),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     },
-    async ({ path, source, repo_url, app_name, image, port, volume_size, volume_path, confirm_replace }: {
-      path?: string; source?: "upload"; repo_url?: string; app_name?: string; image?: string; port?: number; volume_size?: number; volume_path?: string; confirm_replace?: boolean;
+    async ({ path, source, repo_url, app_name, image, port, volume_size, volume_path, confirm, confirm_replace }: {
+      path?: string; source?: "upload"; repo_url?: string; app_name?: string; image?: string; port?: number; volume_size?: number; volume_path?: string; confirm?: boolean; confirm_replace?: boolean;
     }) => {
       const startedAt = Date.now();
       if ([repo_url, image, source].filter(Boolean).length > 1) {
@@ -399,6 +452,7 @@ export function registerDeployTool(server: McpServer, localSource?: LocalSource)
       const volume: Record<string, unknown> = {};
       if (volume_size != null) volume.volume_size_gb = volume_size;
       if (volume_path) volume.volume_path = volume_path;
+      const consent: Consent = { confirm, confirmReplace: confirm_replace, image: Boolean(image), volumeGb: volume_size };
       let repoUrl = repo_url;
       let folder: { folder: string; explicit: boolean } | undefined;
       if (!repoUrl && !image) {
@@ -424,7 +478,7 @@ export function registerDeployTool(server: McpServer, localSource?: LocalSource)
             volume,
             why,
             startedAt,
-            consent: () => replaceConsent(appName, confirm_replace, true),
+            consent: () => deployConsent(server, appName, consent, true),
           }, uploadState);
         };
         if (source === "upload") return upload("");
@@ -443,9 +497,9 @@ export function registerDeployTool(server: McpServer, localSource?: LocalSource)
       }
       Object.assign(request, volume);
 
-      // mcp#111: a live app name is replaced, not duplicated.
+      // mcp#111: a live app name is replaced, not duplicated; a new app is paid.
       const appName = request.app_name as string;
-      const gate = await replaceConsent(appName, confirm_replace);
+      const gate = await deployConsent(server, appName, consent);
       if (gate) return gate;
 
       try {
@@ -463,7 +517,8 @@ export function registerDeployTool(server: McpServer, localSource?: LocalSource)
                 volume,
                 why: "Varity cannot read this project's GitHub repository (it is private), so",
                 startedAt,
-                consent: () => replaceConsent(fallbackName, confirm_replace, true),
+                // The same app was agreed to above; only its live state is read again.
+                consent: () => deployConsent(server, fallbackName, { ...consent, confirm: true }, true),
               },
               uploadState
             );

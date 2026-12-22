@@ -95,7 +95,7 @@ async function uploadOffClient() {
   try {
     const stub = stubGateway({ [SOURCES]: [UPLOAD_OFF], "GET /api/deployments/my-site": [NO_APP] });
     try {
-      await client.callTool({ name: "varity_deploy", arguments: { path: dir } });
+      await client.callTool({ name: "varity_deploy", arguments: { path: dir, confirm: true } });
     } finally {
       stub.restore();
     }
@@ -109,7 +109,7 @@ async function deploy(args, routes, { client: shared, clock, uploadOff } = {}) {
   const client = shared ?? (uploadOff ? await uploadOffClient() : await connect());
   const stub = stubGateway(routes, { clock });
   try {
-    const result = await client.callTool({ name: "varity_deploy", arguments: args });
+    const result = await client.callTool({ name: "varity_deploy", arguments: { confirm: true, ...args } });
     return { isError: Boolean(result.isError), out: JSON.parse(result.content[0].text), calls: stub.calls };
   } finally {
     stub.restore();

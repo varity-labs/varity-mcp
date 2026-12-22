@@ -98,7 +98,7 @@ async function callTool(routes, args, toolset, credentialProvider) {
   const client = new Client({ name: "u6-test", version: "1" });
   await client.connect(clientSide);
   try {
-    const result = await client.callTool({ name: "varity_deploy", arguments: args });
+    const result = await client.callTool({ name: "varity_deploy", arguments: { confirm: true, ...args } });
     const text = result.content[0].text;
     return { text, out: JSON.parse(text), calls: stub.calls };
   } finally {
@@ -326,9 +326,9 @@ test("J-14: once an upload worked, an explicit private repo_url offers the folde
   await client.connect(clientSide);
   let out;
   try {
-    const first = JSON.parse((await client.callTool({ name: "varity_deploy", arguments: { path: dir } })).content[0].text);
+    const first = JSON.parse((await client.callTool({ name: "varity_deploy", arguments: { path: dir, confirm: true } })).content[0].text);
     assert.equal(first.success, true);
-    out = JSON.parse((await client.callTool({ name: "varity_deploy", arguments: { repo_url: "https://github.com/acme/secret-app" } })).content[0].text);
+    out = JSON.parse((await client.callTool({ name: "varity_deploy", arguments: { repo_url: "https://github.com/acme/secret-app", confirm: true } })).content[0].text);
   } finally {
     await client.close();
     stub.restore();

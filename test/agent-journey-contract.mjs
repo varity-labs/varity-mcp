@@ -47,7 +47,7 @@ async function call(routes, name, args = {}) {
   const client = await connect();
   const stub = stubGateway(routes);
   try {
-    return { out: payload(await client.callTool({ name, arguments: args })), calls: stub.calls };
+    return { out: payload(await client.callTool({ name, arguments: name === "varity_deploy" ? { confirm: true, ...args } : args })), calls: stub.calls };
   } finally {
     stub.restore();
     await client.close();
