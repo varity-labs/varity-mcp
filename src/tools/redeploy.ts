@@ -5,8 +5,8 @@ import { getDeployment, redeploy, VarityPublicApiError, type PublicDeployment } 
 import { lifecycleAcceptance } from "../utils/lifecycle-acceptance.js";
 import { INFRASTRUCTURE } from "../utils/endpoints.js";
 import { deploymentRef } from "../utils/deployment-ref.js";
-import { askBeforeChange } from "../utils/ask-user.js";
-import { restartHold, restartStop } from "./deploy-price.js";
+import { agreedRestartInput, askBeforeChange } from "../utils/ask-user.js";
+import { restartHold, restartPrice, restartStop } from "./deploy-price.js";
 
 /** The app's own read, for the question and the hold text; a slow one must not keep the user waiting. */
 const APP_READ_TIMEOUT_MS = 10_000;
@@ -39,8 +39,8 @@ export function registerRedeployTool(server: McpServer): void {
         "be restarted. Redeploy restarts dynamic and container apps only; for a static site, push the change and " +
         "call varity_deploy again with the same app_name. Configure secrets through an approved secret-safe interface. " +
         "To create a NEW deployment instead, use varity_deploy. " +
-        "An app with an attached database stops for a short time while it restarts, and its data is kept; the user is asked first. " +
-        "If the answer is confirmation_required, show the user that question and call again with confirm: true only if they agree. " +
+        "An app with an attached database stops for a short time while it restarts, and its data is kept; the user is asked first, also when the restart changes the app's price. " +
+        "If the answer is confirmation_required, show the user that question and call again with confirm: true (and the agreed price, if that answer gives one) only if they agree. " +
         restartHold(null),
       inputSchema: {
         name: deploymentRef()
@@ -51,22 +51,26 @@ export function registerRedeployTool(server: McpServer): void {
           .boolean()
           .optional()
           .describe("Set to true only after the user agreed to the question this tool returned (needed when this editor cannot ask the user itself)."),
+        agreed_monthly_max_usd: agreedRestartInput,
       },
     },
-    async ({ name, confirm }) => {
+    async ({ name, confirm, agreed_monthly_max_usd }) => {
       try {
         // Unread, the texts are the careful ones: no amount, and a possible stop.
         let app: PublicDeployment | null = null;
         let stop = restartStop(null);
+        let price = restartPrice(null, undefined);
         try {
           app = await getDeployment(name, APP_READ_TIMEOUT_MS);
           stop = restartStop(app);
+          price = restartPrice(app, agreed_monthly_max_usd);
         } catch (err) {
           // Nothing would restart: the request below is refused for the same reason, with the way on.
-          if (err instanceof VarityPublicApiError && (err.status === 401 || err.status === 404)) stop = "";
+          if (err instanceof VarityPublicApiError && (err.status === 401 || err.status === 404)) stop = price.text = "";
         }
-        const declined = stop && await askBeforeChange(server, {
-          question: `Restart ${name}? ${stop} ${restartHold(app?.billing)}`, yes: "Yes, restart the app",
+        const effects = [stop, price.text].filter(Boolean).join(" ");
+        const declined = effects && await askBeforeChange(server, {
+          question: `Restart ${name}? ${effects} ${restartHold(app?.billing)}`, prices: price.prices, yes: "Yes, restart the app",
           confirm, refusal: "NOT_CONFIRMED", data: { app_name: name },
         });
         if (declined) return declined;

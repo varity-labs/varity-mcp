@@ -12,10 +12,10 @@ import {
 } from "../utils/public-api.js";
 import { acceptanceSummary, checkStatusAction, lifecycleAcceptance, startUnconfirmed } from "../utils/lifecycle-acceptance.js";
 import { agreedPlanInputs, askBeforePaying, confirmInput, noPrice } from "../utils/ask-user.js";
-import { monthlyMaximum } from "../utils/money.js";
+import { monthlyMaximum, usd } from "../utils/money.js";
 import { withProgress } from "../utils/progress.js";
 import type { CollectedFolder, PackedFolder } from "./pack.js";
-import { acceptedPrice, newAppQuestion, paidMonthly, readDeployPrice, replaceStop, restartHold, type DeployPrice } from "./deploy-price.js";
+import { acceptedPrice, newAppQuestion, nextMonthly, readDeployPrice, readLargestPlan, replaceStop, restartHold, servedMonthly, type DeployPrice } from "./deploy-price.js";
 import { appLookupRefusal, deployPrivateCopy, type FolderDeploy, type ToolResult } from "./deploy-private-copy.js";
 import {
   ARCHIVE_REFUSALS,
@@ -300,11 +300,22 @@ function folderName(folder: string): string {
  * The app this deploy would replace, null when there is none, or the refusal
  * of a read that proves neither. Only a served `deployment_not_found` proves
  * no app exists; every other read failure is an unread answer and sends nothing.
+ * An app that never went live has nothing to replace and no price: a failed
+ * one is deployed as a new app, one still in its first deploy is waited for.
  */
 async function liveApp(appName: string, folder: boolean): Promise<{ app: PublicDeployment } | null | ToolResult> {
   try {
     const app = await getDeployment(appName);
-    return app.deleted_at || app.status === "deleting" || app.status === "deleted" ? null : { app };
+    if (app.deleted_at || app.status === "deleting" || app.status === "deleted") return null;
+    if (app.membership === "durable_only" && app.status === "failed") return null;
+    if (app.membership === "durable_only" && app.status === "deploying") {
+      return errorResponse(
+        "DEPLOY_IN_PROGRESS",
+        `The first deploy of ${appName} is still running, so nothing was sent, deployed or charged again.`,
+        `Call varity_deploy_status with "${appName}" until it shows live or failed. Deploy again only to send newer code.`
+      );
+    }
+    return { app };
   } catch (err) {
     if (err instanceof VarityPublicApiError && err.status === 404 && err.code === "deployment_not_found") return null;
     // A folder lookup shares the private-copy locator's R8 copy; repo/image keep the served refusal.
@@ -325,24 +336,45 @@ async function liveApp(appName: string, folder: boolean): Promise<{ app: PublicD
 
 /**
  * mcp#111: a deploy to an already-live app name replaces that app, so ask
- * before any create or upload. A paid app states its served price, which
- * `confirm_replace: true` must carry where the client has no dialog.
+ * before any create or upload. It states the app's price and the highest one it
+ * can become; `confirm_replace: true` must carry the first where the client has
+ * no dialog (0 for a free app). Without both prices nothing is asked or sent.
  */
 async function replaceConsent(server: McpServer, appName: string, app: PublicDeployment, consent: Consent) {
-  const monthly = paidMonthly(app.billing);
+  const addedGb = consent.volumeGb === undefined ? 0 : consent.volumeGb - (app.resource_profile?.persistent_storage_gb ?? 0);
+  const [now, next] = [servedMonthly(app.billing), nextMonthly(app.billing, addedGb)];
+  if (now === null || next === null) return noPrice("app", "varity_deploy");
+  let largest: Awaited<ReturnType<typeof readLargestPlan>>;
+  try {
+    largest = await readLargestPlan(app, addedGb);
+  } catch (err) {
+    return priceRefusal(err);
+  }
+  const price =
+    `${now === 0 ? "It is free on this account now." : `It costs ${monthlyMaximum(now)} now.`}` +
+    `${next === now ? "" : ` The new version costs up to ${usd(next)}/month on the same plan.`}` +
+    `${largest.monthly_max_usd > next ? ` If the new code needs a larger plan, it costs up to ${usd(largest.monthly_max_usd)}/month at most (${largest.name}), and Varity holds that plan's price instead.` : ""}` +
+    " If the new code uses a database that the app does not have yet, its storage is added to the price.";
   const refusal = await timed(consent, () => askBeforePaying(server, {
     tool: "varity_deploy", argument: "confirm_replace", confirm: consent.confirmReplace, yes: "Yes, replace the live app",
     question:
       `An app named ${appName} is already live at ${app.public_url ?? app.url ?? "its current address"}. ` +
-      `Deploying replaces its current code and starts a new run at the same price${monthly ? ` (${monthlyMaximum(monthly)})` : ""}, unless the new code needs another plan. ` +
-      `${[replaceStop(app), restartHold(app.billing)].filter(Boolean).join(" ")} Replace it?`,
-    prices: monthly ? [{ amount: monthly, agreed: consent.agreedLargestUsd, argument: "agreed_monthly_max_usd" }] : [],
+      `Deploying replaces its current code and starts a new run. ${price} ` +
+      `${[replaceStop(app), restartHold(app.billing, next)].filter(Boolean).join(" ")} Replace it?`,
+    prices: [{ amount: next, agreed: consent.agreedLargestUsd, argument: "agreed_monthly_max_usd" }],
     nothing: "nothing was sent and the live app was not changed",
     otherwise: " Or pass a different app_name to deploy a separate app.",
-    data: { app_name: appName, live: true, ...(monthly ? { price: { monthly_max_usd: monthly } } : {}) },
+    data: { app_name: appName, live: true, price: { monthly_max_usd: next, largest_plan_monthly_max_usd: largest.monthly_max_usd, largest_plan: largest.name } },
   }));
   if (!refusal) consent.replaceAgreed = true;
   return refusal;
+}
+
+/** The refusal of a price read: the gateway's own for a refused request, else that no price was served. */
+function priceRefusal(err: unknown) {
+  const refused = err instanceof VarityPublicApiError && err.status !== undefined && err.status < 500 ? err : null;
+  if (!refused) return noPrice("deploy", "varity_deploy");
+  return errorResponse(refused.code, `${refused.message} Nothing was deployed or charged.`, refused.action ?? "Check the request and retry.");
 }
 
 /** Runs a question and keeps how long the user took to answer it. */
@@ -386,9 +418,7 @@ async function deployConsent(server: McpServer, appName: string, consent: Consen
   try {
     price = await readDeployPrice(consent.image, consent.volumeGb);
   } catch (err) {
-    const refused = err instanceof VarityPublicApiError && err.status !== undefined && err.status < 500 ? err : null;
-    if (!refused) return noPrice("deploy", "varity_deploy");
-    return errorResponse(refused.code, `${refused.message} Nothing was deployed or charged.`, refused.action ?? "Check the request and retry.");
+    return priceRefusal(err);
   }
   const question = newAppQuestion(appName, price, consent.volumeGb);
   const refusal = await timed(consent, () => askBeforePaying(server, {
@@ -469,8 +499,8 @@ export function registerDeployTool(server: McpServer, localSource?: LocalSource)
           .describe(
             "Set to true only after the user agrees to replace the app that already uses this app_name: " +
             "deploying to a live app name starts a new run on it. It does not agree to the price of a new app. " +
-            "It counts only in a client without its own dialog and, for a paid app, only together with the agreed_monthly_max_usd " +
-            "that the confirmation_required answer gives; otherwise nothing is sent. A client that has a dialog still asks the user."
+            "It counts only in a client without its own dialog and only together with the agreed_monthly_max_usd " +
+            "that the confirmation_required answer gives (0 for a free app); otherwise nothing is sent. A client that has a dialog still asks the user."
           ),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },

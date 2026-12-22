@@ -24,7 +24,7 @@ delete process.env.VARITY_API_KEY;
 const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
 const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
 const { createVarityServer } = await import("../dist/server.js");
-const { AGREED, DEPLOY_PRICE, PRICE_READ } = await import("./fixtures/priced-deploy.mjs");
+const { AGREED, DEPLOY_PRICE, LIVE_BILLING, PRICE_READ } = await import("./fixtures/priced-deploy.mjs");
 const { locatorName } = await import("../dist/tools/deploy-private-copy.js");
 
 const FIXTURE = JSON.parse(readFileSync(new URL("./fixtures/gateway-98042b77-source-revision.json", import.meta.url), "utf8"));
@@ -66,7 +66,9 @@ function served(name, edit = (body) => body) {
   return edit(JSON.parse(text));
 }
 const answer = (name, edit) => [FIXTURE[name].status ?? 200, served(name, edit)];
-const detail = (name, edit = (d) => d) => [200, served(name, (body) => ({ deployment: edit(body.deployment) }))];
+/** An app that went live also serves its price; one that never did has none. */
+const priced = (d) => d.membership === "durable_only" ? d : { ...d, billing: LIVE_BILLING };
+const detail = (name, edit = (d) => d) => [200, served(name, (body) => ({ deployment: edit(priced(body.deployment)) }))];
 
 const UPLOAD_OFF = [404, { code: "uploads_unavailable", message: "Deploying uploaded files is not available yet." }];
 const REPO = [201, { repository: { id: 42, owner: ORG, name: `${PREFIX}-${APP}`, full_name: `${ORG}/${PREFIX}-${APP}`, default_branch: "main", private: true } }];

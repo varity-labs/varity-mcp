@@ -132,7 +132,7 @@ test("J-22: the hold release time is the measured one, not 'a few minutes'", asy
     "GET /api/credits/balance": [200, { availableE8: "10000000000", reservedE8: "100000000", debtE8: "0" }],
   });
   assert.equal(out.success, true, JSON.stringify(out));
-  assert.match(out.message, /released when billing next settles, usually within 20 minutes after an app stops/);
+  assert.match(out.message, /released when billing next settles, usually within 30 minutes after an app stops/);
   assert.doesNotMatch(out.message, /few minutes/);
 });
 

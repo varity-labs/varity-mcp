@@ -41,7 +41,7 @@ import { deploymentRef, namedDeployment } from "../utils/deployment-ref.js";
  * the same here, so that answer names both.
  */
 
-type SourceCopy = "deletion_queued" | "not_queued" | "not_listed" | null;
+type SourceCopy = "deletion_queued" | "not_queued" | "not_listed" | "source_unread" | null;
 
 const HOSTED_NAME = /^[0-9a-f]{16}-([a-z0-9-]+)$/;
 
@@ -80,7 +80,8 @@ function copyMatcher(
 /** Queues the private copy's deletion; null when the deployment has none this key made. */
 async function queueSourceCopyDeletion(before: PublicDeployment | null, gone: boolean, locator: string): Promise<SourceCopy> {
   const belongs = copyMatcher(before, gone, locator);
-  if (!belongs) return null;
+  // Built from a repository that was not served: whether it is a private copy is unknown.
+  if (!belongs) return !gone && before?.source?.type === "repository" && !before.source.repository_url ? "source_unread" : null;
   try {
     let listing = await listHostedRepositories();
     let listed = listing.repositories.find(belongs.matches);
@@ -120,6 +121,12 @@ function copySentence(sourceCopy: Exclude<SourceCopy, null>, app: "accepted" | "
       "Varity keeps this app's source as a private repository, which was not deleted: Varity does not list it for this deploy key right now. " +
       `If the app was deployed from a folder in the last few minutes, wait a minute and call varity_delete_deployment again with ${name} to delete that copy; ` +
       `this also deletes any app now named ${name}. A repository made in the Varity dashboard is managed there: ${INFRASTRUCTURE.DASHBOARD}`
+    );
+  }
+  if (sourceCopy === "source_unread") {
+    return (
+      "Varity could not read which repository this app was built from. If it was deployed from a folder, the private copy of that folder may remain: " +
+      `in a minute, call varity_delete_deployment again with ${name} to delete it; this also deletes any app now named ${name}.`
     );
   }
   if (sourceCopy === "not_queued") {

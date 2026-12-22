@@ -81,7 +81,7 @@ async function run(name, args, routes, { roots = [WORKSPACE], elicit } = {}) {
 const RESTART =
   "Your app restarts to use the new settings. Your app may be unreachable for a short time while it restarts. While an app runs, Varity holds one month's maximum of its price from the account balance ($7.00 for this app). " +
   "The new run normally shares that hold, so nothing more is held; in the last two hours of a month (UTC) it can hold another $7.00 until that month is billed. " +
-  "What was not used is released when billing next settles, usually within 20 minutes after the app stops.";
+  "What was not used is released when billing next settles, usually within 30 minutes after the app stops.";
 const ACCEPTED = [202, { id: "d1", status: "redeploying", run_id: "run-1", env: { keys: ["API_KEY", "OTHER"], count: 2 } }];
 const ENV_TEXT = `# settings\nexport API_KEY=${SECRET}\nOTHER="${OTHER.replace(/"/g, '\\"')}"\nUNUSED=nope\n`;
 
@@ -218,7 +218,7 @@ test("the tool takes names, not values, in its arguments", async () => {
   const { tools } = await client.listTools();
   await client.close();
   const tool = tools.find((t) => t.name === "varity_set_env");
-  assert.deepEqual(Object.keys(tool.inputSchema.properties).sort(), ["confirm", "deployment", "env_file", "keys", "path"]);
+  assert.deepEqual(Object.keys(tool.inputSchema.properties).sort(), ["agreed_monthly_max_usd", "confirm", "deployment", "env_file", "keys", "path"]);
   assert.match(tool.description, /the app restarts/);
 });
 
@@ -331,6 +331,11 @@ test("J-19, ux402 finding 12: the confirm question states the held amount from t
   assert.equal(result.out.success, true);
   assert.equal(result.asked.length, 1);
   assert.ok(result.asked[0].endsWith(RESTART), result.asked[0]);
+
+  const changed = { "PATCH /api/deployments/shop/env": ACCEPTED, "GET /api/deployments/shop": [200, { deployment: { id: "shop", runtime: "dynamic", billing: { fixed_monthly_cost_usd: 7, monthlyTotalUsdE8: "900000000" } } }] };
+  const patches = async (agreed) => (await run("varity_set_env", { deployment: "shop", path: dir, keys: ["API_KEY"], confirm: true, ...agreed }, changed)).calls.filter((call) => call.method === "PATCH").length;
+  assert.equal(await patches({}), 0, "a restart that changes the price needs the new price agreed");
+  assert.equal(await patches({ agreed_monthly_max_usd: 9 }), 1);
 
   const hold = async (deployment) => (await run("varity_set_env", { deployment: "shop", path: dir, keys: ["API_KEY"], confirm: undefined }, {
     "GET /api/deployments/shop": [200, { deployment: { id: "shop", runtime: "dynamic", ...deployment } }],

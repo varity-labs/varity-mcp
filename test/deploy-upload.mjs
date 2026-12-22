@@ -23,7 +23,7 @@ process.env.VARITY_DEPLOY_KEY = "deploy-key";
 const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
 const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
 const { createVarityServer } = await import("../dist/server.js");
-const { AGREED, DEPLOY_PRICE, PRICE_READ, withoutPriceReads } = await import("./fixtures/priced-deploy.mjs");
+const { AGREED, DEPLOY_PRICE, LIVE_BILLING, PRICE_READ, withoutPriceReads } = await import("./fixtures/priced-deploy.mjs");
 
 const SECRET_VALUE = "sk_live_DO_NOT_LEAK_7f3a";
 const RUN_ID = "19c9f0b2-5ffa-4391-a096-dd964787f929";
@@ -183,7 +183,7 @@ test("a folder with no GitHub repo is uploaded privately and deployed, secrets k
 });
 
 const LIVE_APP = [[200, {
-  deployment: { id: "d-1", app_name: "my-site", status: "live", runtime: "static", public_url: "https://my-site.varity.app" },
+  deployment: { id: "d-1", app_name: "my-site", status: "live", runtime: "static", public_url: "https://my-site.varity.app", billing: LIVE_BILLING },
 }]];
 
 test("#111 upload: a live app name asks first and uploads nothing without consent", async () => {

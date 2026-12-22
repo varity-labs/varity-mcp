@@ -2,7 +2,7 @@ import { realpath, readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { askBeforeChange } from "../utils/ask-user.js";
+import { askBeforeChange, type AskedPrice } from "../utils/ask-user.js";
 import { errorResponse, successResponse } from "../utils/responses.js";
 
 /**
@@ -149,11 +149,11 @@ export async function trustedRoots(server: McpServer): Promise<string[]> {
  * when the user confirmed, else the response to return (nothing was sent).
  */
 export async function confirmSend(
-  server: McpServer, keys: readonly string[], target: string, confirm: boolean | undefined, note: string
+  server: McpServer, keys: readonly string[], target: string, confirm: boolean | undefined, note: string, prices: AskedPrice[]
 ) {
   return askBeforeChange(server, {
     question: `Set ${keys.join(", ")} on ${target}? ${note}`, yes: "Yes, set these and restart the app",
-    confirm, refusal: "ENV_NOT_CONFIRMED", data: { keys: [...keys], target },
+    confirm, prices, refusal: "ENV_NOT_CONFIRMED", data: { keys: [...keys], target },
   });
 }
 

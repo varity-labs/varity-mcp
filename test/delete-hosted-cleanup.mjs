@@ -191,6 +191,15 @@ test("2.3.31 live: a copy missing from a list up to 60 s old is found by reading
   assert.equal(done.out.data.source_copy, undefined);
 });
 
+test("402: a repository source served without its URL says that a private copy may remain, and how to delete it", async () => {
+  const source = (value) => ({ ...base, [GET]: [200, { deployment: { id: "d-1", app_name: "my-site", url: "https://varity.app/my-site/", source: value } }] });
+  const { out, calls } = await remove(source({ type: "repository" }));
+  assert.ok(routes(calls).includes(DELETE));
+  assert.equal(out.data.source_copy, "source_unread");
+  assert.match(out.message, /the private copy of that folder may remain: in a minute, call varity_delete_deployment again with "my-site" to delete it; this also deletes any app now named "my-site"\.$/);
+  assert.equal((await remove(source({ type: "image" }))).out.data.source_copy, undefined);
+});
+
 test("the delete and status tools both take deployment and deployment_id; two different names delete nothing", async () => {
   const byId = await remove(base, { deployment_id: "my-site" });
   assert.equal(byId.isError, false);

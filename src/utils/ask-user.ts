@@ -47,22 +47,15 @@ export function notAnswered(question: string, nothingDone: string) {
  * The consent step of a change to an app the user already has. Null when the
  * user agreed; else the response to return, and nothing was sent.
  */
-export async function askBeforeChange(
+export function askBeforeChange(
   server: McpServer,
-  { question, yes, confirm, refusal, data }: {
+  change: {
     question: string; yes: string; confirm: boolean | undefined; refusal: string; data: Record<string, unknown>;
+    /** The new price, when the change gives the app another one. */
+    prices: AskedPrice[];
   }
 ) {
-  const answer = await askUser(server, question, yes);
-  if (answer === "no") {
-    return errorResponse(refusal, "The user did not confirm, so nothing was sent.", "Ask the user before trying again.");
-  }
-  if (answer === "unanswered") return notAnswered(question, "nothing was sent or changed");
-  if (answer === "yes" || confirm === true) return null;
-  return successResponse(
-    { confirmation_required: true, ...data, sent: false },
-    `${question} Nothing has been sent yet. Ask the user; if they agree, call this tool again with the same arguments and confirm: true.`
-  );
+  return askBeforePaying(server, { tool: "this tool", nothing: "nothing was sent or changed", ...change });
 }
 
 /** What each paid tool's description and `confirm` input say about the consent step. */
@@ -82,18 +75,23 @@ export const agreedMonthlyInput = z
   .number()
   .nonnegative()
   .optional()
-  .describe("The monthly maximum in USD the user agreed to, copied from this tool's confirmation_required answer. confirm: true needs it; a higher price now is asked about again.");
+  .describe("The monthly maximum in USD the user agreed to, copied from this tool's confirmation_required answer. confirm: true needs it, and it must be the exact price now: any other price is asked about again.");
 /** varity_deploy states two plans, so it takes both of their prices. */
 export const agreedPlanInputs = {
   agreed_monthly_max_usd: agreedMonthlyInput.describe(
-    "The monthly maximum in USD the user agreed to, copied from this tool's confirmation_required answer: the largest plan's for a new app, the app's own for a replacement. " +
-    "confirm: true and confirm_replace: true need it; a higher price now is asked about again."
+    "The monthly maximum in USD the user agreed to, copied from this tool's confirmation_required answer: the largest plan's for a new app, the app's own for a replacement (0 when it is free). " +
+    "confirm: true and confirm_replace: true need it, and it must be the exact price now: any other price is asked about again."
   ),
   agreed_smallest_plan_usd: agreedMonthlyInput.describe(
     "For a new app: the smallest plan's monthly maximum in USD the user agreed to, copied from this tool's confirmation_required answer; it is also the amount held at the start. " +
-    "confirm: true needs it; a higher price now is asked about again."
+    "confirm: true needs it, and it must be the exact price now: any other price is asked about again."
   ),
 };
+
+/** The price a restart moves an app to: `varity_redeploy` and `varity_set_env` need it only when that is not what it pays now. */
+export const agreedRestartInput = agreedMonthlyInput.describe(
+  "Only when this tool's confirmation_required answer gives it: the app's new monthly maximum in USD the user agreed to. confirm: true then needs it, exactly as given."
+);
 
 /** A price a paid create or replacement is about to accept, and the argument that carries the one the user agreed to. */
 export interface AskedPrice {
@@ -107,26 +105,26 @@ export interface AskedPrice {
  * live app. Null when the user agreed; else the response to return, and nothing
  * was sent. A client with a dialog is always asked there. Where no dialog
  * exists, `confirm: true` replaces the question only together with every agreed
- * price an earlier answer returned: alone, it is a first call that nobody has
- * seen a price for (2.3.31 live test).
+ * price an earlier answer returned, each exactly the price now: alone, or with
+ * a guessed amount, it is a first call that nobody has seen a price for.
  */
 export async function askBeforePaying(
   server: McpServer,
-  { tool, question, yes, confirm, prices, data, argument = "confirm", nothing = "nothing was created or charged", otherwise = "" }: {
+  { tool, question, yes, confirm, prices, data, argument = "confirm", nothing = "nothing was created or charged", otherwise = "", refusal = "NOT_CONFIRMED" }: {
     tool: string; question: string; yes: string; confirm: boolean | undefined; prices: AskedPrice[]; data: Record<string, unknown>;
     /** The argument `confirm` came from, what a refusal says did not happen, and another way on. */
-    argument?: "confirm" | "confirm_replace"; nothing?: string; otherwise?: string;
+    argument?: "confirm" | "confirm_replace"; nothing?: string; otherwise?: string; refusal?: string;
   }
 ) {
-  const raised = prices.find(({ amount, agreed }) => agreed !== undefined && amount > agreed);
-  const stated = `${raised ? `The price is now above the agreed ${usdExact(raised.agreed!)}. ` : ""}${question}`;
+  const other = prices.find(({ amount, agreed }) => agreed !== undefined && amount !== agreed);
+  const stated = `${other ? `The price is now ${usdExact(other.amount)}, not the agreed ${usdExact(other.agreed!)}. ` : ""}${question}`;
   const answer = await askUser(server, stated, yes);
   if (answer === "yes") return null;
   if (answer === "no") {
-    return errorResponse("NOT_CONFIRMED", `The user did not confirm, so ${nothing}.`, "Ask the user before trying again.");
+    return errorResponse(refusal, `The user did not confirm, so ${nothing}.`, "Ask the user before trying again.");
   }
   if (answer === "unanswered") return notAnswered(stated, nothing);
-  if (confirm === true && !raised && prices.every(({ agreed }) => agreed !== undefined)) return null;
+  if (confirm === true && prices.every(({ amount, agreed }) => amount === agreed)) return null;
   const again = [...prices.map(({ argument: name, amount }) => `${name}: ${amount}`), `${argument}: true`];
   return successResponse(
     { confirmation_required: true, sent: false, ...data },

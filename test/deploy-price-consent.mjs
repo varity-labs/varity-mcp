@@ -94,7 +94,7 @@ function assertStatesPrice(text) {
   assert.match(text, /largest \(Pro\) is up to \$56\.42\/month/);
   assert.match(text, /static site .* costs \$1\.17\/month on this account/);
   assert.match(text, /Billing starts when the app is live/);
-  assert.match(text, /holds one month's maximum .* \(\$7\.31 on Starter\)\. .* released .* usually within 20 minutes after the app stops/);
+  assert.match(text, /holds one month's maximum .* \(\$7\.31 on Starter\)\. .* released .* usually within 30 minutes after the app stops/);
 }
 
 test("finding 11: a client with a dialog asks the user the served price; only a yes creates the app", async () => {
@@ -242,10 +242,13 @@ for (const [tool, args, create, terms, unpriced] of PAID_CREATES) {
     const agreed = await call(tool, { ...args, confirm: true, ...stated });
     assert.equal(sent(agreed.calls), 1);
     for (const [name, amount] of Object.entries(stated)) {
-      const higher = await call(tool, { ...args, confirm: true, ...stated, [name]: amount / 2 });
-      assert.equal(higher.out.data.confirmation_required, true, name);
-      assert.ok(higher.out.message.startsWith(`The price is now above the agreed $${amount / 2}. `), higher.out.message);
-      assert.equal(sent(higher.calls), 0);
+      for (const [other, shown] of [[amount / 2, ""], [9999, "$9,999.00"]]) {
+        const differs = await call(tool, { ...args, confirm: true, ...stated, [name]: other });
+        assert.equal(differs.out.data.confirmation_required, true, `${name}: only the exact price now is agreed`);
+        assert.match(differs.out.message, /^The price is now \$[\d.]+, not the agreed \$[\d.,]+\. /);
+        assert.ok(differs.out.message.includes(shown), differs.out.message);
+        assert.equal(sent(differs.calls), 0);
+      }
       const partly = await call(tool, { ...args, confirm: true, ...stated, [name]: undefined });
       assert.equal(sent(partly.calls), 0, `every agreed price is needed: ${name}`);
     }
@@ -418,7 +421,7 @@ test("varity_redeploy says what the new run holds, from the app's served price",
 test("varity_redeploy asks first only when the app stops: with an attached database, or when that is not known", async () => {
   const RESTART = "POST /api/deployments/acme-app/redeploy";
   const routes = (app) => ({ [RESTART]: PRICES[CREATE], "GET /api/deployments/acme-app": app });
-  const app = (...attached_resources) => [200, { deployment: { id: "d1", status: "live", runtime: "dynamic", resource_profile: { attached_resources } } }];
+  const app = (...attached_resources) => [200, { deployment: { id: "d1", status: "live", runtime: "dynamic", resource_profile: { attached_resources }, billing: { fixed_monthly_cost_usd: 14 } } }];
   const database = routes(app({ service: "postgres", size_gb: 10 }));
   const sent = ({ calls }) => calls.filter((route) => route === RESTART).length;
   const STOPS = /^Restart acme-app\? Your app stops for a short time while it restarts\. Its data is kept\. While an app runs, Varity holds/;
@@ -439,12 +442,26 @@ test("varity_redeploy asks first only when the app stops: with an attached datab
   assert.equal(sent(unread), 0);
   assert.equal(sent(await call("varity_redeploy", { name: "acme-app" }, routes(app({ service: "redis", size_gb: 0 })))), 1, "nothing stops, nothing is asked");
 
-  const site = await call("varity_deploy", REPO, routes([200, { deployment: { id: "d1", status: "live", runtime: "static" } }]));
+  const site = await call("varity_deploy", REPO, routes([200, { deployment: { id: "d1", status: "live", runtime: "static", billing: { fixed_monthly_cost_usd: 1 } } }]));
   assert.doesNotMatch(site.out.message, /unreachable|stops for a short time/, "a static site has no running copy to stop");
   const update = await call("varity_deploy", REPO, database);
   assert.match(update.out.message, /Your app stops for a short time during the update\. It stores data in postgres: Varity refuses a new version that leaves out postgres, and the app stays as it is\. .* confirm_replace: true/);
-  const unknown = await call("varity_deploy", REPO, routes([200, { deployment: { id: "d1", status: "live", runtime: "dynamic", resource_profile: null } }]));
+  const unknown = await call("varity_deploy", REPO, routes([200, { deployment: { id: "d1", status: "live", runtime: "dynamic", resource_profile: null, billing: { fixed_monthly_cost_usd: 14 } } }]));
   assert.match(unknown.out.message, /could not read whether it stores data in a database or object storage: if it does, Varity refuses a new version that leaves that out/);
+});
+
+test("402: varity_redeploy asks when the restart changes the app's price, and confirm: true needs that price", async () => {
+  const RESTART = "POST /api/deployments/acme-app/redeploy";
+  const app = (monthlyTotalUsdE8) => ({
+    [RESTART]: PRICES[CREATE],
+    "GET /api/deployments/acme-app": [200, { deployment: { id: "d1", status: "live", runtime: "dynamic", resource_profile: { attached_resources: [] }, billing: { fixed_monthly_cost_usd: 7, monthlyTotalUsdE8 } } }],
+  });
+  const sent = ({ calls }) => calls.filter((route) => route === RESTART).length;
+  assert.equal(sent(await call("varity_redeploy", { name: "acme-app" }, app("700000000"))), 1, "the same price is not asked about");
+  const first = await call("varity_redeploy", { name: "acme-app", confirm: true }, app("900000000"));
+  assert.match(first.out.message, /^Restart acme-app\? The restart changes its price: up to \$7\.00\/month now, up to \$9\.00\/month after it\. .* only the \$2\.00 difference is held.* agreed_monthly_max_usd: 9 and confirm: true\.$/);
+  assert.equal(sent(first), 0);
+  assert.equal(sent(await call("varity_redeploy", { name: "acme-app", confirm: true, agreed_monthly_max_usd: 9 }, app("900000000"))), 1);
 });
 
 test("a template that needs settings asks once, for the setting names and the price together", async () => {

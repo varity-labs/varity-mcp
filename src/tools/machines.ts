@@ -105,7 +105,7 @@ function machineQuestion(input: MachineCreateInput, quote: MachineQuote, hourly:
     `it covers about the first ${hours} hour${hours === 1 ? "" : "s"} and is not returned if you delete the machine sooner. ` +
     "Billing starts when the machine is ready to log in to and runs until you delete it with varity_machines_delete. " +
     "A machine that is shut down or restarted still costs the same. " +
-    "While it runs, Varity also holds the next hours from the balance; what was not used is released when billing next settles, usually within 20 minutes after the delete. " +
+    "While it runs, Varity also holds the next hours from the balance; what was not used is released when billing next settles, usually within 30 minutes after the delete. " +
     "If the balance cannot cover the next hours, Varity deletes the machine. If the machine never starts, nothing is charged and the hold is released."
   );
 }
@@ -290,7 +290,7 @@ export function registerMachinesTools(server: McpServer): void {
           .number()
           .positive()
           .optional()
-          .describe("The hourly price in USD the user agreed to, copied from this tool's confirmation_required answer. confirm: true needs it; a higher quote now is asked about again."),
+          .describe("The hourly price in USD the user agreed to, copied from this tool's confirmation_required answer. confirm: true needs it, and it must be the exact price now: any other price is asked about again."),
         idempotency_key: z
           .string()
           .regex(/^[A-Za-z0-9._:-]{8,128}$/)

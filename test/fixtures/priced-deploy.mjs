@@ -10,9 +10,11 @@ export const DEPLOY_PRICE = [200, {
 /** The calls a deploy made besides its price reads: a test that pins the exact calls states what happens to the app. */
 export const withoutPriceReads = (calls) => calls.filter((call) => (call.route ?? call) !== PRICE_READ);
 
-/** What a client without a dialog sends once the user agreed to the prices of an earlier answer (here: to any test price). */
-export const AGREED = { confirm: true, agreed_monthly_max_usd: 1000, agreed_smallest_plan_usd: 1000 };
-/** The arguments of a test call whose subject is not the consent step: a paid create is agreed to. */
+/** What a live app pays: the price above, so that `AGREED` also agrees to replace it. */
+export const LIVE_BILLING = { fixed_monthly_cost_usd: 7 };
+/** What a client without a dialog sends once the user agreed to the prices of an earlier answer: exactly the price above. */
+export const AGREED = { confirm: true, agreed_monthly_max_usd: 7, agreed_smallest_plan_usd: 7 };
+/** The arguments of a test call whose subject is not the consent step: a paid create is agreed to (the test templates cost $14). */
 export const withAgreement = (name, args = {}) =>
   name === "varity_deploy" ? { ...AGREED, ...args }
-    : ["varity_deploy_template", "varity_deploy_agent"].includes(name) ? { confirm: true, agreed_monthly_max_usd: 1000, ...args } : args;
+    : ["varity_deploy_template", "varity_deploy_agent"].includes(name) ? { confirm: true, agreed_monthly_max_usd: 14, ...args } : args;
