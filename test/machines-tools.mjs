@@ -77,7 +77,7 @@ test("create input schema refuses a private key before any request", () => {
   registerMachinesTools({ registerTool: (name, config) => { configs[name] = config; } });
   assert.deepEqual(Object.keys(configs).sort(), ["varity_machines_create", "varity_machines_delete", "varity_machines_list"]);
   const key = configs.varity_machines_create.inputSchema.ssh_public_key;
-  assert.equal(key.safeParse("-----BEGIN OPENSSH PRIVATE KEY-----\nabc").success, false);
+  assert.equal(key.safeParse("-----BEGIN OPENSSH PRIVATE KEY-----\nabc").success, false); // pragma: allowlist secret (header-only fixture, no key body)
   assert.equal(key.safeParse("ssh-ed25519 AAAA user@host").success, true);
 });
 
@@ -196,16 +196,80 @@ test("gpu: true lists GPU VM profiles and creates a GPU virtual machine (never c
   }
 });
 
-test("gpu: true with additional_storage_gb is refused before any request (storage is CPU-only)", async () => {
+test("gpu: true with additional_storage_gb quotes and creates a GPU VM volume, echoing the rounded size and note", async () => {
+  const handlers = {};
+  registerMachinesTools({ registerTool: (name, _config, handler) => { handlers[name] = handler; } });
+  const stub = stubSequence([
+    [200, {
+      quote_token: "aq1.token-abcdefgh", hourly_usd: 1.25, authorization_usd: 5,
+      additional_storage_gb: 60, additional_storage_note: "Rounded up to 60 GB, the offer's volume step.",
+    }],
+    [202, { replayed: false, machine_id: MACHINE_ID, additional_storage_gb: 60, operation: { status: "accepted" } }],
+  ]);
+  try {
+    const out = payload(await handlers.varity_machines_create({
+      name: "gpu-box", profile_id: PROFILE, os_image: OS_IMAGE, ssh_public_key: "ssh-ed25519 AAAA", gpu: true, additional_storage_gb: 50,
+    }));
+    assert.equal(out.success, true);
+    assert.deepEqual(stub.calls[0].body, {
+      profile_id: PROFILE, execution_class: "virtual_machine", os_image: OS_IMAGE, additional_storage_gb: 50,
+    });
+    assert.equal(stub.calls[1].body.additional_storage_gb, 50);
+    assert.equal(stub.calls[1].body.execution_class, "virtual_machine");
+    assert.equal(out.data.quote.additional_storage_gb, 60);
+    assert.equal(out.data.quote.additional_storage_note, "Rounded up to 60 GB, the offer's volume step.");
+    assert.match(out.message, /60 GB of additional storage/);
+    assert.match(out.message, /Rounded up to 60 GB, the offer's volume step\./);
+  } finally {
+    stub.restore();
+  }
+});
+
+test("a GPU VM volume the quote does not round carries the size and no note", async () => {
+  const stub = stubSequence([
+    [200, { quote_token: "aq1.token-abcdefgh", hourly_usd: 1.25, additional_storage_gb: 100 }],
+    [202, { replayed: false, machine_id: MACHINE_ID, operation: {} }],
+  ]);
+  try {
+    const out = payload(await quoteAndCreateMachine({
+      name: "gpu-box", profile_id: PROFILE, os_image: OS_IMAGE, ssh_public_key: "ssh-ed25519 AAAA", gpu: true, additional_storage_gb: 100,
+    }));
+    assert.equal(out.data.quote.additional_storage_gb, 100);
+    assert.equal(out.data.quote.additional_storage_note, undefined);
+    assert.match(out.message, /100 GB of additional storage/);
+    assert.doesNotMatch(out.message, /Rounded up/);
+  } finally {
+    stub.restore();
+  }
+});
+
+test("gpu: true with additional_storage_gb 0 is refused before any request (a GPU VM volume is at least 1 GB)", async () => {
   const handlers = {};
   registerMachinesTools({ registerTool: (name, _config, handler) => { handlers[name] = handler; } });
   const stub = stubSequence([[500, {}]]);
   try {
     const out = payload(await handlers.varity_machines_create({
-      name: "gpu-box", profile_id: PROFILE, os_image: OS_IMAGE, ssh_public_key: "ssh-ed25519 AAAA", gpu: true, additional_storage_gb: 10,
+      name: "gpu-box", profile_id: PROFILE, os_image: OS_IMAGE, ssh_public_key: "ssh-ed25519 AAAA", gpu: true, additional_storage_gb: 0,
     }));
     assert.equal(out.success, false);
+    assert.equal(out.error.code, "INVALID_INPUT");
     assert.equal(stub.calls.length, 0);
+  } finally {
+    stub.restore();
+  }
+});
+
+test("the create tool never offers GPU containers or bare metal: no execution_class input, only cpu_virtual_machine or virtual_machine", async () => {
+  const configs = {};
+  registerMachinesTools({ registerTool: (name, config) => { configs[name] = config; } });
+  assert.equal(configs.varity_machines_create.inputSchema.execution_class, undefined);
+  const stub = stubSequence([
+    [200, { quote_token: "aq1.token-abcdefgh", additional_storage_gb: 20 }],
+    [202, { replayed: false, machine_id: MACHINE_ID, operation: {} }],
+  ]);
+  try {
+    await quoteAndCreateMachine({ name: "vm", profile_id: PROFILE, os_image: OS_IMAGE, ssh_public_key: "ssh-ed25519 AAAA", additional_storage_gb: 20 });
+    assert.equal(stub.calls[0].body.execution_class, "cpu_virtual_machine");
   } finally {
     stub.restore();
   }
