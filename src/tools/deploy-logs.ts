@@ -12,7 +12,8 @@ export function registerDeployLogsTool(server: McpServer): void {
       title: "Deployment Info & Logs",
       description:
         "Get recent runtime logs for a deployment from the Varity public API. " +
-        "Use this when a developer asks for logs from a live app. " +
+        "Use this when a developer asks for logs from a live app, or why a new app stopped before it went live: " +
+        "then it returns the output saved when the app stopped. " +
         "If a deploy failed while building, call varity_deploy_status with the deployment: it returns the build error lines.",
       inputSchema: {
         deployment: deploymentRef()
@@ -50,11 +51,17 @@ export function registerDeployLogsTool(server: McpServer): void {
         // older gateway did not report it) are both not-complete: unobserved
         // is never success (evidence p2-cli-mcp D8).
         const complete = data.complete === true;
-        const partial = !complete;
-        const summary = partial
-          ? `Showing ${logLines.length} log line(s) for deployment ${deployment}. `
-            + "These logs may be delayed or partial — retry shortly for a complete window."
-          : `Showing ${logLines.length} log line(s) for deployment ${deployment}`;
+        // A failed deployment's saved output is final: reading it again returns the same lines.
+        const saved = data.source === "runtime_snapshot";
+        const shown = `Showing ${logLines.length} log line(s) for deployment ${deployment}`;
+        const summary = saved
+          ? `${shown}, saved when the app stopped. `
+            + (data.log_scope === "latest_restart" ? "They cover only its latest restart. " : "")
+            + (complete ? "" : "Some output could not be saved. ")
+            + "Nothing more will be added, so do not retry."
+          : complete
+            ? shown
+            : `${shown}. These logs may be delayed or partial — retry shortly for a complete window.`;
 
         return successResponse(
           {
@@ -63,6 +70,7 @@ export function registerDeployLogsTool(server: McpServer): void {
             total_lines: data.count ?? logLines.length,
             complete,
             observed_at: data.observed_at ?? null,
+            ...(saved ? { saved_output: true } : {}),
             source: "varity_public_api:/api/deployments/{id}/logs",
           },
           summary

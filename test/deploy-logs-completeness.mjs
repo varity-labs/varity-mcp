@@ -99,3 +99,22 @@ test("varity_deploy_logs never turns an unreported window into complete (D8)", a
     }
   }
 });
+
+test("a failed app's saved output is reported as final, never as a window to retry", async () => {
+  const { registerDeployLogsTool } = await import("../dist/tools/deploy-logs.js");
+  let handler;
+  registerDeployLogsTool({ registerTool: (_name, _config, fn) => { handler = fn; } });
+  const restore = mockFetch({
+    lines: [{ message: "Error: DATABASE_URL is not set" }], count: 1, complete: false,
+    source: "runtime_snapshot", log_scope: "latest_restart", warning_code: "logs_incomplete", retryable: false,
+  });
+  try {
+    const result = JSON.parse((await handler({ deployment: "my-app", limit: 10 })).content[0].text);
+    assert.deepEqual(result.data.log_lines, ["Error: DATABASE_URL is not set"]);
+    assert.equal(result.data.saved_output, true);
+    assert.match(result.message, /saved when the app stopped.*latest restart.*do not retry/);
+    assert.doesNotMatch(result.message, /retry shortly/);
+  } finally {
+    restore();
+  }
+});
