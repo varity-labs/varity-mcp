@@ -31,6 +31,12 @@ import { INFRASTRUCTURE } from "../utils/config.js";
  * `execution_class` is `cpu_virtual_machine` by default and `virtual_machine`
  * (GPU VM) when `gpu` is set. GPU containers and bare metal are not offered
  * (founder ruling 2026-10-27).
+ *
+ * `additional_storage_gb` is NVMe disk on a CPU VM (0 allowed) and a detachable
+ * volume of at least 1 GB on a GPU VM. The gateway quote echoes the size it
+ * will provision; for a GPU VM that is the request rounded up to the volume
+ * offer's step, with `additional_storage_note` saying so. Both are shown as
+ * served, never recomputed here.
  */
 
 const CPU_EXECUTION_CLASS = "cpu_virtual_machine";
@@ -87,6 +93,8 @@ export async function quoteAndCreateMachine(input: MachineCreateInput) {
     hourly_usd?: number;
     authorization_usd?: number;
     valid_until?: string;
+    additional_storage_gb?: number;
+    additional_storage_note?: string;
   }>("POST", "/api/pricing/machine-quote", {
     body: { profile_id: input.profile_id, execution_class, os_image: input.os_image, ...storage },
   });
@@ -102,13 +110,24 @@ export async function quoteAndCreateMachine(input: MachineCreateInput) {
     },
     input.idempotency_key
   );
+  const provisionedStorage = typeof quote.additional_storage_gb === "number" ? quote.additional_storage_gb : undefined;
+  const storageNote = typeof quote.additional_storage_note === "string" ? quote.additional_storage_note : undefined;
   return successResponse(
     {
       ...accepted,
-      quote: { hourly_usd: quote.hourly_usd, authorization_usd: quote.authorization_usd, valid_until: quote.valid_until },
+      quote: {
+        hourly_usd: quote.hourly_usd,
+        authorization_usd: quote.authorization_usd,
+        valid_until: quote.valid_until,
+        ...(provisionedStorage === undefined ? {} : { additional_storage_gb: provisionedStorage }),
+        ...(storageNote === undefined ? {} : { additional_storage_note: storageNote }),
+      },
     },
     `Machine create accepted (id ${String(accepted.machine_id)})` +
       (typeof quote.hourly_usd === "number" ? ` at ${usd(quote.hourly_usd)}/hour (USD)` : "") +
+      (provisionedStorage !== undefined && provisionedStorage > 0
+        ? ` with ${provisionedStorage} GB of additional storage${storageNote ? ` (${storageNote})` : ""}`
+        : "") +
       `. Only the holder of the private key for the ` +
       "supplied public key can log in. It bills hourly until deleted with varity_machines_delete."
   );
@@ -234,7 +253,10 @@ export function registerMachinesTools(server: McpServer): void {
           .min(1)
           .refine((key) => !PRIVATE_KEY_MARKER.test(key), "This is a private key. Pass the PUBLIC key (.pub) only.")
           .describe("The developer's SSH public key, e.g. 'ssh-ed25519 AAAA... user@host'."),
-        additional_storage_gb: z.number().int().min(0).optional().describe("Extra disk in GB (CPU machines only)."),
+        additional_storage_gb: z.number().int().min(0).optional().describe(
+            "Extra disk in GB. CPU VM: NVMe disk (0 or more). GPU VM: a detachable volume of at least 1 GB, " +
+              "rounded up to the volume offer's step; the reply shows the size provisioned."
+          ),
         gpu: z.boolean().optional().describe("Create a GPU virtual machine from a GPU VM profile."),
         idempotency_key: z
           .string()
@@ -244,11 +266,11 @@ export function registerMachinesTools(server: McpServer): void {
       },
     },
     async (input) => {
-      if (input.gpu && input.additional_storage_gb !== undefined) {
+      if (input.gpu && input.additional_storage_gb === 0) {
         return errorResponse(
           "INVALID_INPUT",
-          "additional_storage_gb is only available for CPU machines.",
-          "Omit additional_storage_gb for a GPU machine; its profile already includes its disk."
+          "A GPU machine's additional storage is a volume of at least 1 GB.",
+          "Pass additional_storage_gb of 1 or more, or omit it for no volume; the profile already includes its own disk."
         );
       }
       try {
