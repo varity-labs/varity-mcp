@@ -149,6 +149,8 @@ test("402: replacing a free app needs agreed_monthly_max_usd: 0; with no served 
     assert.equal(unread.out.error.code, "PRICE_UNAVAILABLE");
     assert.equal(sent(unread), 0);
   }
+  const never = await run(REPO, live(null));
+  assert.match(never.out.error.suggestion, /in a minute\. If the price is still not there, update acme-app in the Varity dashboard \(https:.*\), or pass a different app_name/);
 
   const raised = await run({ ...REPO, agreed_monthly_max_usd: 7 }, live({ fixed_monthly_cost_usd: 7, monthlyTotalUsdE8: "900000000", persistentStorageGb: 10, storageUsdPerGbMonthE8: "16000000" }));
   assert.match(raised.out.message, /It costs up to \$7\.00\/month .* now\. The new version costs up to \$9\.00\/month on the same plan\..* agreed_monthly_max_usd: 9 /);

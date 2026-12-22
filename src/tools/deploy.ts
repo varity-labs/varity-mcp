@@ -13,6 +13,7 @@ import {
 import { acceptanceSummary, checkStatusAction, lifecycleAcceptance, startUnconfirmed } from "../utils/lifecycle-acceptance.js";
 import { agreedPlanInputs, askBeforePaying, confirmInput, noPrice } from "../utils/ask-user.js";
 import { monthlyMaximum, usd } from "../utils/money.js";
+import { INFRASTRUCTURE } from "../utils/endpoints.js";
 import { withProgress } from "../utils/progress.js";
 import type { CollectedFolder, PackedFolder } from "./pack.js";
 import { acceptedPrice, newAppQuestion, nextMonthly, readDeployPrice, readLargestPlan, replaceStop, restartHold, servedMonthly, type DeployPrice } from "./deploy-price.js";
@@ -343,7 +344,9 @@ async function liveApp(appName: string, folder: boolean): Promise<{ app: PublicD
 async function replaceConsent(server: McpServer, appName: string, app: PublicDeployment, consent: Consent) {
   const addedGb = consent.volumeGb === undefined ? 0 : consent.volumeGb - (app.resource_profile?.persistent_storage_gb ?? 0);
   const [now, next] = [servedMonthly(app.billing), nextMonthly(app.billing, addedGb)];
-  if (now === null || next === null) return noPrice("app", "varity_deploy");
+  if (now === null || next === null) {
+    return noPrice("app", "varity_deploy", ` If the price is still not there, update ${appName} in the Varity dashboard (${INFRASTRUCTURE.DASHBOARD}), or pass a different app_name to deploy a separate app.`);
+  }
   let largest: Awaited<ReturnType<typeof readLargestPlan>>;
   try {
     largest = await readLargestPlan(app, addedGb);

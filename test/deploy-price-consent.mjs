@@ -446,6 +446,9 @@ test("varity_redeploy asks first only when the app stops: with an attached datab
   assert.doesNotMatch(site.out.message, /unreachable|stops for a short time/, "a static site has no running copy to stop");
   const update = await call("varity_deploy", REPO, database);
   assert.match(update.out.message, /Your app stops for a short time during the update\. It stores data in postgres: Varity refuses a new version that leaves out postgres, and the app stays as it is\. .* confirm_replace: true/);
+  assert.doesNotMatch(update.out.message, /Redis/);
+  const redis = await call("varity_deploy", REPO, routes(app({ service: "postgres", size_gb: 10 }, { service: "redis", size_gb: 0 })));
+  assert.match(redis.out.message, /leaves out postgres, and the app stays as it is\. It uses Redis, which this tool cannot name: the new version runs without it\. Use the Varity CLI or dashboard instead\./);
   const unknown = await call("varity_deploy", REPO, routes([200, { deployment: { id: "d1", status: "live", runtime: "dynamic", resource_profile: null, billing: { fixed_monthly_cost_usd: 14 } } }]));
   assert.match(unknown.out.message, /could not read whether it stores data in a database or object storage: if it does, Varity refuses a new version that leaves that out/);
 });

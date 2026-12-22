@@ -133,7 +133,7 @@ export async function askBeforePaying(
   );
 }
 
-/** The refusal when no price was served: a paid create without a stated price is never sent. */
-export function noPrice(what: string, tool: string) {
-  return errorResponse("PRICE_UNAVAILABLE", `Varity could not read the price of this ${what}. Nothing was created or charged.`, `Call ${tool} again in a minute.`);
+/** The refusal when no price was served: a paid create without a stated price is never sent. `otherwise`: the way on when a retry does not help. */
+export function noPrice(what: string, tool: string, otherwise = "") {
+  return errorResponse("PRICE_UNAVAILABLE", `Varity could not read the price of this ${what}. Nothing was created or charged.`, `Call ${tool} again in a minute.${otherwise}`);
 }

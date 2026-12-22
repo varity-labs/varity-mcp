@@ -241,7 +241,8 @@ or release state.
   `agreed_monthly_max_usd`, which is 0 for an app that is free on the account.
   The question also names the largest plan's price, with the app's storage,
   because new code can need a larger plan. When either price is not served the
-  answer is `PRICE_UNAVAILABLE`. An app that never went live (`durable_only`) has
+  answer is `PRICE_UNAVAILABLE`; for the app's own price it also names the
+  dashboard and another `app_name`, because some apps never get one. An app that never went live (`durable_only`) has
   no price and nothing to replace: after a failed first deploy it is asked about
   as a new app, and during one the answer is `DEPLOY_IN_PROGRESS`. A template uses its catalog
   `pricing.monthlyUsd`; one question covers the price and the names of the
@@ -263,7 +264,9 @@ or release state.
   restart whose app could not be read; both get the careful sentence.
   The replacement gate below says more (`replaceStop`): the platform refuses a
   new version that leaves out the stored data (409
-  `persistent_data_would_be_lost`), and the app stays as it is.
+  `persistent_data_would_be_lost`), and the app stays as it is. Redis has no
+  stored data, so its loss is not refused: the question says that the new version
+  runs without it.
   `varity_set_env` always asks, and `varity_redeploy` asks only when there is such a sentence or a new price
   (`askBeforeChange`, with `confirm: true` where the client has no dialog).
 - `varity_deploy` refuses to replace a live app name without consent: the

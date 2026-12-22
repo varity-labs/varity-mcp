@@ -135,7 +135,8 @@ export function restartStop(app: PublicDeployment | null, settingsChange = false
  * What a deploy of new code over a live app does to its visitors and its data.
  * Whether the new code still uses the attached database is not known here; the
  * platform refuses a version that leaves it out (409 `persistent_data_would_be_lost`)
- * and keeps the app as it is.
+ * and keeps the app as it is. Redis stores nothing on disk, so a version without
+ * it is not refused, and no deploy of this server can name it.
  */
 export function replaceStop(app: PublicDeployment): string {
   if (app.runtime === "static") return "";
@@ -144,8 +145,11 @@ export function replaceStop(app: PublicDeployment): string {
     return "Varity could not read whether it stores data in a database or object storage: if it does, Varity refuses a new version that leaves that out, and the app stays as it is. " + restartStop(app);
   }
   const names = attached.filter((service) => (service.size_gb ?? 0) > 0).map((service) => service.service ?? "a database").join(" and ");
-  return names &&
-    `Your app stops for a short time during the update. It stores data in ${names}: Varity refuses a new version that leaves out ${names}, and the app stays as it is.`;
+  return [
+    names && `Your app stops for a short time during the update. It stores data in ${names}: Varity refuses a new version that leaves out ${names}, and the app stays as it is.`,
+    attached.some(({ service }) => service === "redis") &&
+      "It uses Redis, which this tool cannot name: the new version runs without it. Use the Varity CLI or dashboard instead.",
+  ].filter(Boolean).join(" ");
 }
 
 type Billing = Record<string, unknown> | null | undefined;
