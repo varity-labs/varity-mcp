@@ -462,6 +462,10 @@ export interface DeploymentLogsResult {
   observed_at?: string | null;
   /** Stable warning code present only alongside `complete: false`. */
   warning_code?: string;
+  /** Present for a failed deployment's saved output. */
+  source?: "build" | "runtime_snapshot";
+  /** `latest_restart`: the saved output covers only the container's last restart. */
+  log_scope?: "latest_restart";
 }
 
 export async function getDeploymentLogs(
