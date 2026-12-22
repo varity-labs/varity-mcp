@@ -108,6 +108,22 @@ export function restartStop(app: PublicDeployment | null, settingsChange = false
   return attached && !settingsChange ? "" : "Your app may be unreachable for a short time while it restarts.";
 }
 
+/**
+ * What a deploy of new code over a live app does to its visitors and its data.
+ * A version without the attached database goes to a new place, and the old one,
+ * with its data, is deleted. Whether the new code uses it is not known here.
+ */
+export function replaceStop(app: PublicDeployment): string {
+  if (app.runtime === "static") return "";
+  const attached = app.resource_profile?.attached_resources;
+  if (!attached) {
+    return "Varity could not read whether it has a database: if it has one that the new version does not use, its data can be deleted. " + restartStop(app);
+  }
+  const names = attached.filter((service) => (service.size_gb ?? 0) > 0).map((service) => service.service ?? "a database").join(" and ");
+  return names &&
+    `Your app stops for a short time during the update. It stores data in ${names}: that data is kept only if the new version uses ${names} too, and otherwise it can be deleted.`;
+}
+
 /** What a new run of an app that is already live holds, from its served `billing`. */
 export function restartHold(billing: Record<string, unknown> | null | undefined): string {
   if (billing?.billing_basis === "free_allowance") return "It is free on this account, so nothing is held from the balance for it.";

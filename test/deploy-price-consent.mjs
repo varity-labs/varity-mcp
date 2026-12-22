@@ -437,7 +437,10 @@ test("varity_redeploy asks first only when the app stops: with an attached datab
   const site = await call("varity_deploy", REPO, routes([200, { deployment: { id: "d1", status: "live", runtime: "static" } }]));
   assert.doesNotMatch(site.out.message, /unreachable|stops for a short time/, "a static site has no running copy to stop");
   const update = await call("varity_deploy", REPO, database);
-  assert.match(update.out.message, /already live .* Your app stops for a short time while it restarts\. Its data is kept\. .* confirm_replace: true/);
+  assert.match(update.out.message, /Your app stops for a short time during the update\. .* kept only if the new version uses postgres too, and otherwise it can be deleted\. .* confirm_replace: true/);
+  assert.doesNotMatch(update.out.message, /Its data is kept\./, "a version without the database deletes it");
+  const unknown = await call("varity_deploy", REPO, routes([200, { deployment: { id: "d1", status: "live", runtime: "dynamic", resource_profile: null } }]));
+  assert.match(unknown.out.message, /could not read whether it has a database/);
 });
 
 test("a template that needs settings asks once, for the setting names and the price together", async () => {

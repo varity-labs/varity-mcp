@@ -247,8 +247,10 @@ or release state.
   an attached database is updated where its data is, so it stops for a short
   time and its data is kept. A settings change can stop any app, and so can a
   restart whose app could not be read; both get the careful sentence.
-  `varity_set_env` always asks, the replacement gate below carries the sentence,
-  and `varity_redeploy` asks only when there is such a sentence
+  The replacement gate below says more (`replaceStop`): the data is kept only if
+  the new version uses the same database, because one without it is placed anew
+  and the old copy is deleted with its data.
+  `varity_set_env` always asks, and `varity_redeploy` asks only when there is such a sentence
   (`askBeforeChange`, with `confirm: true` where the client has no dialog).
 - `varity_deploy` refuses to replace a live app name without consent: the
   `replaceConsent` gate (after the local caps, before the first request, on the
