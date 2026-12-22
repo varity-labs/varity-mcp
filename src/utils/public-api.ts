@@ -311,6 +311,8 @@ export interface PublicDeployment {
   deleted_at?: string | null;
   /** What the active release serves: a repository URL for a repository deploy. */
   source?: { type?: string; repository_url?: string } | null;
+  /** Null when unknown. An attached service with a disk (`size_gb` above 0) is a database that keeps data. */
+  resource_profile?: { attached_resources?: Array<{ service?: string; size_gb?: number }> } | null;
 }
 
 export interface PublicLogLine {

@@ -1,10 +1,15 @@
+import { z } from "zod";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { successResponse, errorResponse } from "../utils/responses.js";
-import { getDeployment, redeploy, VarityPublicApiError } from "../utils/public-api.js";
+import { getDeployment, redeploy, VarityPublicApiError, type PublicDeployment } from "../utils/public-api.js";
 import { lifecycleAcceptance } from "../utils/lifecycle-acceptance.js";
 import { INFRASTRUCTURE } from "../utils/endpoints.js";
 import { deploymentRef } from "../utils/deployment-ref.js";
-import { restartHold } from "./deploy-price.js";
+import { askBeforeChange } from "../utils/ask-user.js";
+import { restartHold, restartStop } from "./deploy-price.js";
+
+/** The app's own read, for the question and the hold text; a slow one must not keep the user waiting. */
+const APP_READ_TIMEOUT_MS = 10_000;
 
 /** `varity_redeploy` → `POST /api/deployments/:name/redeploy` through the one public-API client. */
 export async function redeployAccepted(
@@ -33,20 +38,39 @@ export function registerRedeployTool(server: McpServer): void {
         "code, push it and call varity_deploy again with the same app_name. An app with no successful release cannot " +
         "be restarted. Redeploy restarts dynamic and container apps only; for a static site, push the change and " +
         "call varity_deploy again with the same app_name. Configure secrets through an approved secret-safe interface. " +
-        `To create a NEW deployment instead, use varity_deploy. ${restartHold(null)}`,
+        "To create a NEW deployment instead, use varity_deploy. " +
+        "An app with an attached database stops for a short time while it restarts, and its data is kept; the user is asked first. " +
+        "If the answer is confirmation_required, show the user that question and call again with confirm: true only if they agree. " +
+        restartHold(null),
       inputSchema: {
         name: deploymentRef()
           .describe(
             "The subdomain / app name of the existing deployment to redeploy, the slug in https://varity.app/<name>/. Example: 'my-api'."
           ),
+        confirm: z
+          .boolean()
+          .optional()
+          .describe("Set to true only after the user agreed to the question this tool returned (needed when this editor cannot ask the user itself)."),
       },
     },
-    async ({ name }) => {
+    async ({ name, confirm }) => {
       try {
-        const accepted = await redeploy(name);
-        // What the new run holds comes from the app's served price; unread, the text names no amount.
-        const billing = await getDeployment(name).then((app) => app.billing, () => null);
-        return await redeployAccepted(name, accepted, billing);
+        // Unread, the texts are the careful ones: no amount, and a possible stop.
+        let app: PublicDeployment | null = null;
+        let stop = restartStop(null);
+        try {
+          app = await getDeployment(name, APP_READ_TIMEOUT_MS);
+          stop = restartStop(app);
+        } catch (err) {
+          // Nothing would restart: the request below is refused for the same reason, with the way on.
+          if (err instanceof VarityPublicApiError && (err.status === 401 || err.status === 404)) stop = "";
+        }
+        const declined = stop && await askBeforeChange(server, {
+          question: `Restart ${name}? ${stop} ${restartHold(app?.billing)}`, yes: "Yes, restart the app",
+          confirm, refusal: "NOT_CONFIRMED", data: { app_name: name },
+        });
+        if (declined) return declined;
+        return await redeployAccepted(name, await redeploy(name), app?.billing);
       } catch (err) {
         if (err instanceof VarityPublicApiError && err.status === 404) {
           return errorResponse(

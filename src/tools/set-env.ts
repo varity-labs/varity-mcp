@@ -1,16 +1,16 @@
 import { z } from "zod";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { errorResponse, successResponse } from "../utils/responses.js";
-import { getDeployment, updateDeploymentEnv, VarityPublicApiError } from "../utils/public-api.js";
+import { getDeployment, updateDeploymentEnv, VarityPublicApiError, type PublicDeployment } from "../utils/public-api.js";
 import { INFRASTRUCTURE } from "../utils/endpoints.js";
 import { withoutValues } from "../utils/redact.js";
 import { confirmSend, ENV_KEY, projectEnvReader } from "./env-file.js";
 import { deploymentRef } from "../utils/deployment-ref.js";
-import { restartHold } from "./deploy-price.js";
+import { restartHold, restartStop } from "./deploy-price.js";
 
-/** Said before and after every env change: it restarts the app (V9-1/V9-3), and what that holds from the balance. */
-export function restartNote(billing: Record<string, unknown> | null | undefined): string {
-  return `Your app restarts to use the new settings. ${restartHold(billing)}`;
+/** Said before and after every env change: it restarts the app (V9-1/V9-3), what visitors notice, and what it holds from the balance. */
+export function restartNote(app: PublicDeployment | null): string {
+  return `Your app restarts to use the new settings. ${restartStop(app, true)} ${restartHold(app?.billing)}`;
 }
 
 /**
@@ -29,7 +29,7 @@ export async function setEnv(
   let note = restartNote(null);
   try {
     const app = await getDeployment(deployment);
-    note = restartNote(app.billing);
+    note = restartNote(app);
     if (app.runtime === "static") {
       return errorResponse(
         "STATIC_SITE_HAS_NO_SETTINGS",
@@ -120,7 +120,7 @@ export function registerSetEnvTool(server: McpServer): void {
         "Set environment variables (settings such as API keys) on a deployed app from the project's own .env file. " +
         "Pass the app, the project folder and the setting NAMES; the values are read from the file on this computer and " +
         "never go through chat. Never ask the user to type a value into chat: ask them to put it in .env. " +
-        "After the change the app restarts. " +
+        "After the change the app restarts and may be unreachable for a short time; an app with an attached database always stops for a short time, and its data is kept. " +
         "Before anything is sent, the user is asked to confirm the setting names, the restart and the balance hold: the question states the amount Varity holds for the app and when it is released. " +
         "If the answer is confirmation_required, show the user that question about the names, the restart and the hold, and call again with confirm: true only if they agree. " +
         "Call it once; do not repeat it on a timeout (check varity_deploy_status instead).",

@@ -78,7 +78,7 @@ async function run(name, args, routes, { roots = [WORKSPACE], elicit } = {}) {
 
 /** What a restart of the $7.00 stub app holds and when it is released. */
 const RESTART =
-  "Your app restarts to use the new settings. While an app runs, Varity holds one month's maximum of its price from the account balance ($7.00 for this app). " +
+  "Your app restarts to use the new settings. Your app may be unreachable for a short time while it restarts. While an app runs, Varity holds one month's maximum of its price from the account balance ($7.00 for this app). " +
   "The new run normally shares that hold, so nothing more is held; in the last two hours of a month (UTC) it can hold another $7.00 until that month is billed. " +
   "What was not used is released when billing next settles, usually within 20 minutes after the app stops.";
 const ACCEPTED = [202, { id: "d1", status: "redeploying", run_id: "run-1", env: { keys: ["API_KEY", "OTHER"], count: 2 } }];
@@ -338,6 +338,9 @@ test("J-19, ux402 finding 12: the confirm question states the held amount from t
   const unread = await hold({ billing: null });
   assert.match(unread, /holds one month's maximum of its price/);
   assert.doesNotMatch(unread, /\$/, "no amount is made up when none is served");
+  const attached = (size_gb) => hold({ resource_profile: { attached_resources: [{ service: "postgres", size_gb }] } });
+  assert.match(await attached(10), /Your app stops for a short time while it restarts\. Its data is kept\./);
+  assert.match(await attached(0), /may be unreachable for a short time/, "no app is promised an uninterrupted settings change");
 });
 
 test("J-19: a gateway 409 refusal is mapped to plain words with no 'retry later'", async () => {

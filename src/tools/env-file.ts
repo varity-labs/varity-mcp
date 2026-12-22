@@ -2,7 +2,7 @@ import { realpath, readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { askUser, notAnswered } from "../utils/ask-user.js";
+import { askBeforeChange } from "../utils/ask-user.js";
 import { errorResponse, successResponse } from "../utils/responses.js";
 
 /**
@@ -151,17 +151,10 @@ export async function trustedRoots(server: McpServer): Promise<string[]> {
 export async function confirmSend(
   server: McpServer, keys: readonly string[], target: string, confirm: boolean | undefined, note: string
 ) {
-  const question = `Set ${keys.join(", ")} on ${target}? ${note}`;
-  const answer = await askUser(server, question, "Yes, set these and restart the app");
-  if (answer === "no") {
-    return errorResponse("ENV_NOT_CONFIRMED", "The user did not confirm, so nothing was sent.", "Ask the user before trying again.");
-  }
-  if (answer === "unanswered") return notAnswered(question, "nothing was sent or changed");
-  if (answer === "yes" || confirm === true) return null;
-  return successResponse(
-    { confirmation_required: true, keys: [...keys], target, sent: false },
-    `${question} Nothing has been sent yet. Ask the user; if they agree, call this tool again with the same arguments and confirm: true.`
-  );
+  return askBeforeChange(server, {
+    question: `Set ${keys.join(", ")} on ${target}? ${note}`, yes: "Yes, set these and restart the app",
+    confirm, refusal: "ENV_NOT_CONFIRMED", data: { keys: [...keys], target },
+  });
 }
 
 /**

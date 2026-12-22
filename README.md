@@ -141,11 +141,11 @@ The URL comes from `varity_deploy_status` and the monthly maximum from `varity_c
 | `varity_deploy_status` | Check the status of a deployment: the current step and time so far while it deploys, how long it took once live, and the last lines of the build error when a build failed |
 | `varity_deploy_logs` | Read runtime logs |
 | `varity_delete_deployment` | Request deletion; poll `varity_deploy_status` until it is deleted and billing is stopped. If Varity saved a private copy of a folder for this app, that copy is deleted too. |
-| `varity_set_env` | Set an app's settings (such as API keys) from the project's own `.env` file: you name the settings, the values are read on your computer and never pass through chat. Your app restarts; the tool first states what Varity holds from your balance for the app and when it is released, and asks you |
+| `varity_set_env` | Set an app's settings (such as API keys) from the project's own `.env` file: you name the settings, the values are read on your computer and never pass through chat. Your app restarts and may be unreachable for a short time; the tool first says so, states what Varity holds from your balance for the app and when it is released, and asks you |
 | `varity_domain_add` | Point your own domain at an app and get the exact DNS record to add at your registrar |
 | `varity_domain_verify` | Check whether that DNS record is in place and the domain is live |
 | `varity_domain_remove` | Stop serving an app at its custom domain (it keeps its Varity address) |
-| `varity_redeploy` | Restart a deployed dynamic or container app from its last successful release at its saved commit; a static site cannot be restarted. To ship new commits, push and run `varity_deploy` again with the same app name |
+| `varity_redeploy` | Restart a deployed dynamic or container app from its last successful release at its saved commit; a static site cannot be restarted. An app with an attached database stops for a short time and keeps its data: the tool asks you first. To ship new commits, push and run `varity_deploy` again with the same app name |
 | `varity_machines_list` | List your CPU and GPU virtual machines that are still running or billing, one line each (`include_stopped` adds stopped ones; `limit`, default 20, up to 100), optionally with the CPU or, with `gpu`, GPU VM profile catalog |
 | `varity_machines_create` | Quote and create a CPU or (`gpu: true`) GPU virtual machine with your SSH public key. Before it creates one it states the hourly price, the amount held and charged as a minimum, and that only deleting the machine stops billing, and asks you like `varity_deploy` |
 | `varity_machines_delete` | Delete a CPU or GPU virtual machine and confirm its billing stopped |

@@ -1,4 +1,4 @@
-import { getPublicProfilePricing } from "../utils/public-api.js";
+import { getPublicProfilePricing, type PublicDeployment } from "../utils/public-api.js";
 import { monthlyMaximum, usd } from "../utils/money.js";
 
 /**
@@ -93,6 +93,19 @@ export function newAppQuestion(appName: string, price: DeployPrice, volumeGb: nu
     volumeGb ? "" : "Free accounts can run one Starter app at no charge.",
     appTerms(`${usd(price.app_monthly_max_usd)} on ${price.smallest_plan}`),
   ].filter(Boolean).join(" ");
+}
+
+/**
+ * What visitors notice when a live app restarts; "" when nothing stops, as for
+ * a static site, which has no running copy. An app with an attached database is
+ * updated where its data is, so its old copy stops first. A settings change can
+ * do that to any app. Null: the app was not read.
+ */
+export function restartStop(app: PublicDeployment | null, settingsChange = false): string {
+  if (app?.runtime === "static") return "";
+  const attached = app?.resource_profile?.attached_resources;
+  if (attached?.some((service) => (service.size_gb ?? 0) > 0)) return "Your app stops for a short time while it restarts. Its data is kept.";
+  return attached && !settingsChange ? "" : "Your app may be unreachable for a short time while it restarts.";
 }
 
 /** What a new run of an app that is already live holds, from its served `billing`. */

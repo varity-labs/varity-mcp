@@ -242,6 +242,14 @@ or release state.
   only a delete ends billing. The hold text for a live app comes from its
   served `billing`; `varity_set_env` and `varity_redeploy` use the same text
   (`restartHold`).
+- A restart that stops the app says so before the user confirms (`restartStop`,
+  from `resource_profile.attached_resources` of the deployment read): an app with
+  an attached database is updated where its data is, so it stops for a short
+  time and its data is kept. A settings change can stop any app, and so can a
+  restart whose app could not be read; both get the careful sentence.
+  `varity_set_env` always asks, the replacement gate below carries the sentence,
+  and `varity_redeploy` asks only when there is such a sentence
+  (`askBeforeChange`, with `confirm: true` where the client has no dialog).
 - `varity_deploy` refuses to replace a live app name without consent: the
   `replaceConsent` gate (after the local caps, before the first request, on the
   repo/image path and every folder path) returns `confirmation_required` and

@@ -13,7 +13,7 @@ import { acceptanceSummary, checkStatusAction, lifecycleAcceptance, startUnconfi
 import { agreedPlanInputs, askBeforePaying, confirmInput, noPrice } from "../utils/ask-user.js";
 import { withProgress } from "../utils/progress.js";
 import type { CollectedFolder, PackedFolder } from "./pack.js";
-import { acceptedPrice, newAppQuestion, readDeployPrice, restartHold, type DeployPrice } from "./deploy-price.js";
+import { acceptedPrice, newAppQuestion, readDeployPrice, restartHold, restartStop, type DeployPrice } from "./deploy-price.js";
 import { appLookupRefusal, deployPrivateCopy, type FolderDeploy } from "./deploy-private-copy.js";
 import {
   ARCHIVE_REFUSALS,
@@ -307,7 +307,7 @@ async function replaceConsent(appName: string, folder: boolean) {
     return successResponse(
       { confirmation_required: true, app_name: appName, live: true, sent: false },
       `An app named ${appName} is already live at ${existing.public_url ?? existing.url ?? "its current address"}. ` +
-        `Deploying replaces its current code and starts a new run at the same price, unless the new code needs another plan. ${restartHold(existing.billing)} ` +
+        `Deploying replaces its current code and starts a new run at the same price, unless the new code needs another plan. ${[restartStop(existing), restartHold(existing.billing)].filter(Boolean).join(" ")} ` +
         "Nothing has been sent yet. Call varity_deploy again with confirm_replace: true to update it, or pass a different app_name."
     );
   } catch (err) {

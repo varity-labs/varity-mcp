@@ -43,6 +43,28 @@ export function notAnswered(question: string, nothingDone: string) {
   );
 }
 
+/**
+ * The consent step of a change to an app the user already has. Null when the
+ * user agreed; else the response to return, and nothing was sent.
+ */
+export async function askBeforeChange(
+  server: McpServer,
+  { question, yes, confirm, refusal, data }: {
+    question: string; yes: string; confirm: boolean | undefined; refusal: string; data: Record<string, unknown>;
+  }
+) {
+  const answer = await askUser(server, question, yes);
+  if (answer === "no") {
+    return errorResponse(refusal, "The user did not confirm, so nothing was sent.", "Ask the user before trying again.");
+  }
+  if (answer === "unanswered") return notAnswered(question, "nothing was sent or changed");
+  if (answer === "yes" || confirm === true) return null;
+  return successResponse(
+    { confirmation_required: true, ...data, sent: false },
+    `${question} Nothing has been sent yet. Ask the user; if they agree, call this tool again with the same arguments and confirm: true.`
+  );
+}
+
 /** What each paid tool's description and `confirm` input say about the consent step. */
 export const ASKS_FIRST =
   "Before it creates something new, it states the price, when billing starts and the balance hold, and asks: nothing is created until the user agrees. " +
