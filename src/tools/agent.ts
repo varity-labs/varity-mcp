@@ -9,7 +9,9 @@ import {
   type PublicRunAcceptance,
 } from "../utils/public-api.js";
 import { acceptanceSummary, lifecycleAcceptance } from "../utils/lifecycle-acceptance.js";
+import { askBeforePaying, noPrice } from "../utils/ask-user.js";
 import { monthlyMaximum } from "../utils/money.js";
+import { templateTerms } from "./deploy-price.js";
 import { withoutValues } from "../utils/redact.js";
 import type { ProjectEnvReader } from "./env-file.js";
 
@@ -18,7 +20,6 @@ export interface TemplateEnvSource {
   read: ProjectEnvReader;
   path?: string;
   envFile?: string;
-  confirm?: boolean;
 }
 
 /**
@@ -147,7 +148,10 @@ async function templateInfo(id: string) {
   );
 }
 
-export async function deployTemplate(templateId: string, name?: string, envSource?: TemplateEnvSource) {
+async function deployTemplate(
+  server: McpServer, tool: string, templateId: string,
+  { name, confirm, envSource }: { name?: string; confirm?: boolean; envSource?: TemplateEnvSource }
+) {
   let template: TemplateMeta;
   try {
     template = await getTemplate<TemplateMeta>(templateId.trim());
@@ -172,11 +176,25 @@ export async function deployTemplate(templateId: string, name?: string, envSourc
       action
     );
   }
+  const monthlyUsd = template.pricing?.monthlyUsd;
+  if (typeof monthlyUsd !== "number" || !Number.isFinite(monthlyUsd)) return noPrice("template", tool);
+  const label = template.name ?? template.id;
+  const terms = templateTerms(monthlyUsd);
+  // One question covers the price and, for a template that needs them, the setting names.
+  const settings = envFromFile ? ` with ${requiredEnv.join(", ")} from your ${envSource!.envFile ?? ".env"} file` : "";
+  const ask = () => askBeforePaying(server, {
+    tool, confirm, yes: "Yes, deploy it and start billing",
+    question: `Deploy ${label}${name ? ` as ${name}` : ""}${settings}? ${terms}`,
+    data: { template: template.id, name: name ?? null, price: { monthly_max_usd: monthlyUsd }, ...(envFromFile ? { keys: requiredEnv } : {}) },
+  });
   let env: Record<string, string> | undefined;
   if (envFromFile) {
-    const read = await envSource!.read(envSource!.path!, envSource!.envFile ?? ".env", requiredEnv, `a new ${template.name ?? template.id} app`, envSource!.confirm);
+    const read = await envSource!.read(envSource!.path!, envSource!.envFile ?? ".env", requiredEnv, ask);
     if (!read.ok) return read.response;
     env = read.env;
+  } else {
+    const refusal = await ask();
+    if (refusal) return refusal;
   }
 
   return withoutValues(await sendTemplateDeploy(template, name, env), Object.values(env ?? {}));
@@ -203,11 +221,18 @@ const envInputs = {
     .string()
     .optional()
     .describe("The settings file's name in that folder (default .env). Values are read on this computer and never go through chat."),
-  confirm: z
-    .boolean()
-    .optional()
-    .describe("Set to true only after the user agreed to send the listed setting names (needed when this editor cannot ask the user itself)."),
 };
+
+const confirmInput = z
+  .boolean()
+  .optional()
+  .describe(
+    "Set to true only after the user agreed to the price this tool stated (and to send the listed setting names, when it lists any). " +
+    "Without it, nothing is created: the user is asked first, or the answer is confirmation_required with the price."
+  );
+const ASKS_FIRST =
+  " Before it creates anything, it states the price, that billing starts and the balance hold, and asks: if the answer is confirmation_required, " +
+  "show the user that price and call again with confirm: true only if they agree.";
 
 /** The certified template tools (both toolsets); `readEnv` (stdio only) lets a template take its required settings from .env. */
 export function registerTemplateTools(server: McpServer, readEnv?: ProjectEnvReader): void {
@@ -242,9 +267,9 @@ export function registerTemplateTools(server: McpServer, readEnv?: ProjectEnvRea
     {
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
       title: "Deploy a Varity Template",
-      description: readEnv
+      description: (readEnv
         ? "Deploy a public certified Varity template. Call varity_template_info first: if it lists required env vars, ask the user to put them in a .env file in their project folder and pass that folder as path (values never go through chat). Private templates are refused."
-        : "Deploy a public certified Varity template that declares no required environment variables. Private or secret-bearing templates are refused; call varity_template_info first.",
+        : "Deploy a public certified Varity template that declares no required environment variables. Private or secret-bearing templates are refused; call varity_template_info first.") + ASKS_FIRST,
       inputSchema: {
         template: z.string().describe("Template ID from varity_list_templates."),
         name: z
@@ -252,10 +277,13 @@ export function registerTemplateTools(server: McpServer, readEnv?: ProjectEnvRea
           .optional()
           .describe("Memorable deployment name. Defaults to <template>-derived name if omitted."),
         ...(readEnv ? envInputs : {}),
+        confirm: confirmInput,
       },
     },
     async ({ template, name, path, env_file, confirm }: { template: string; name?: string; path?: string; env_file?: string; confirm?: boolean }) =>
-      deployTemplate(template, name, readEnv ? { read: readEnv, path, envFile: env_file, confirm } : undefined)
+      deployTemplate(server, "varity_deploy_template", template, {
+        name, confirm, envSource: readEnv ? { read: readEnv, path, envFile: env_file } : undefined,
+      })
   );
 }
 
@@ -295,15 +323,16 @@ export function registerAgentTools(server: McpServer, readEnv?: ProjectEnvReader
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
       title: "Deploy an AI Agent Template",
       description:
-        "Backward-compatible alias for varity_deploy_template. Deploys only public certified templates with no required environment variables; private or secret-bearing templates are refused.",
+        "Backward-compatible alias for varity_deploy_template. Deploys only public certified templates with no required environment variables; private or secret-bearing templates are refused." + ASKS_FIRST,
       inputSchema: {
         agent: z.string().describe("Template ID from varity_list_templates."),
         name: z
           .string()
           .optional()
           .describe("Memorable deployment name. Defaults to <template>-derived name if omitted."),
+        confirm: confirmInput,
       },
     },
-    async ({ agent, name }) => deployTemplate(agent, name)
+    async ({ agent, name, confirm }) => deployTemplate(server, "varity_deploy_agent", agent, { name, confirm })
   );
 }

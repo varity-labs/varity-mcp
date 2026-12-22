@@ -208,17 +208,24 @@ or release state.
   call, never derived from the request. A 504 `deploy_acceptance_unconfirmed`
   is resent exactly once with the same key; any other failure, or a second
   504, is returned unchanged.
-- `varity_deploy` creates nothing paid without consent: the `deployConsent`
-  gate runs where the replacement gate below runs, before the first create or
-  upload request. For a new app it reads the price from `GET /api/pricing`
+- No tool creates something paid without consent. `askBeforePaying`
+  (`src/utils/ask-user.ts`) is the one gate of `varity_deploy`,
+  `varity_deploy_template`, `varity_deploy_agent` and
+  `varity_machines_create`, before the first create or upload request. A client
+  that supports elicitation asks the user the served price, when billing starts
+  and what is held; any other gets `confirmation_required` with that text and
+  sends nothing until `confirm: true`. A call that already carries
+  `confirm: true` is not asked again. Without a served price nothing is sent.
+- The price comes from the API each time. A new app reads `GET /api/pricing`
   (`src/tools/deploy-price.ts`: smallest and largest plan with the asked
-  storage, and the account's static-site price for code) and states it with
-  when billing starts and what is held. A client that supports elicitation asks
-  the user; any other gets `confirmation_required` with that text and sends
-  nothing until `confirm: true`. A call that already carries `confirm: true`, or
-  `confirm_replace: true`, is not asked again. A price that cannot be read
-  sends nothing. The hold text for a live app comes from its served `billing`,
-  and `varity_set_env` uses the same text (`restartHold`).
+  storage, and the account's static-site price for code; `deployConsent` runs
+  it where the replacement gate below runs, and `confirm: true` or
+  `confirm_replace: true` skips that read). A template uses its catalog
+  `pricing.monthlyUsd`; one question covers the price and the names of the
+  settings read from `.env`. A machine uses its own quote: `authorization_usd`
+  is both the hold and the minimum charge once the machine has started, and
+  only a delete ends billing. The hold text for a live app comes from its
+  served `billing`, and `varity_set_env` uses the same text (`restartHold`).
 - `varity_deploy` refuses to replace a live app name without consent: the
   `replaceConsent` gate (after the local caps, before the first request, on the
   repo/image path and every folder path) returns `confirmation_required` and

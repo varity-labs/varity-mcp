@@ -47,7 +47,7 @@ async function call(routes, name, args = {}) {
   const client = await connect();
   const stub = stubGateway(routes);
   try {
-    return { out: payload(await client.callTool({ name, arguments: name === "varity_deploy" ? { confirm: true, ...args } : args })), calls: stub.calls };
+    return { out: payload(await client.callTool({ name, arguments: ["varity_deploy", "varity_deploy_template", "varity_deploy_agent"].includes(name) ? { confirm: true, ...args } : args })), calls: stub.calls };
   } finally {
     stub.restore();
     await client.close();
@@ -357,7 +357,7 @@ test("a retryable redeploy refusal keeps its retry guidance", async () => {
   assert.equal(out.error.suggestion, "Retry in a moment.");
 });
 
-test("an unpriced template reads 'price unavailable' in list, info and deploy", async () => {
+test("an unpriced template reads 'price unavailable' in list and info, and is not deployed", async () => {
   const template = { id: "adminer", name: "Adminer", private: false, requiredEnv: [] };
   const list = await call({ "/api/templates": [200, { templates: [template], count: 1 }] }, "varity_list_templates");
   assert.match(list.out.message, /, price unavailable\./);
@@ -368,8 +368,8 @@ test("an unpriced template reads 'price unavailable' in list, info and deploy", 
     "/api/templates/adminer/deploy": [202, { id: "d-1", run_id: "run-1" }],
     "/api/deployments/runs/run-1": [200, { public_status: "deploying" }],
   }, "varity_deploy_template", { template: "adminer" });
-  assert.match(deployed.out.message, /price unavailable/);
-  assert.doesNotMatch(deployed.out.message, /price price/);
+  assert.equal(deployed.out.error.code, "PRICE_UNAVAILABLE");
+  assert.equal(deployed.calls.length, 1, "only the template was read");
 });
 
 test("delete warns the URL may serve cached content briefly", async () => {
@@ -503,7 +503,7 @@ test("J-4: the estimate summary states the served billing_note verbatim", async 
 const UPTIME_KUMA = {
   id: "uptime-kuma", name: "Uptime Kuma", description: "Private uptime monitoring.", category: "monitoring",
   required_env: [], requiredEnv: [], hardware: { cpu: 1, memory_gb: 2, ephemeral_gb: 5 },
-  volume: { sizeGb: 2, path: "/app/data" }, private: false, resources: [], certification: { state: "certified" },
+  volume: { sizeGb: 2, path: "/app/data" }, private: false, resources: [], certification: { state: "certified" }, pricing: { monthlyUsd: 14 },
 };
 
 test("J-6: template_info's hardware line includes the persistent volume", async () => {

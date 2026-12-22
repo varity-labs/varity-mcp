@@ -147,11 +147,11 @@ The URL comes from `varity_deploy_status` and the monthly maximum from `varity_c
 | `varity_domain_remove` | Stop serving an app at its custom domain (it keeps its Varity address) |
 | `varity_redeploy` | Restart a deployed dynamic or container app from its last successful release at its saved commit; a static site cannot be restarted. To ship new commits, push and run `varity_deploy` again with the same app name |
 | `varity_machines_list` | List your CPU and GPU virtual machines that are still running or billing, one line each (`include_stopped` adds stopped ones; `limit`, default 20, up to 100), optionally with the CPU or, with `gpu`, GPU VM profile catalog |
-| `varity_machines_create` | Quote and create a CPU or (`gpu: true`) GPU virtual machine with your SSH public key |
+| `varity_machines_create` | Quote and create a CPU or (`gpu: true`) GPU virtual machine with your SSH public key. Before it creates one it states the hourly price, the amount held and charged as a minimum, and that only deleting the machine stops billing, and asks you like `varity_deploy` |
 | `varity_machines_delete` | Delete a CPU or GPU virtual machine and confirm its billing stopped |
 | `varity_list_templates` | List certified gateway-owned Varity templates |
 | `varity_template_info` | Show full details for one certified template |
-| `varity_deploy_template` | Deploy a public certified template; a template's required settings are read from your project's `.env` file, never typed into chat; private templates are refused |
+| `varity_deploy_template` | Deploy a public certified template; a template's required settings are read from your project's `.env` file, never typed into chat; private templates are refused. It states the price and the balance hold and asks before it creates anything, like `varity_deploy` |
 | `varity_list_agents` | Backward-compatible alias for `varity_list_templates` |
 | `varity_agent_info` | Backward-compatible alias for `varity_template_info` |
 | `varity_deploy_agent` | Backward-compatible alias for `varity_deploy_template` |

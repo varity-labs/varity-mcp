@@ -49,6 +49,19 @@ export async function readDeployPrice(image: boolean, volumeGb: number | undefin
   };
 }
 
+/** When an app's billing starts, what a paid start holds and when that is released. */
+function appTerms(held: string): string {
+  return (
+    "Billing starts when the app is live and counts only the time it runs. " +
+    `When a paid deploy starts, Varity holds one month's maximum of its plan from the account balance (${held}). ${RELEASED}`
+  );
+}
+
+/** The price and terms of a template deploy, from its served catalog price. */
+export function templateTerms(monthlyUsd: number): string {
+  return `It costs ${monthlyMaximum(monthlyUsd)}. ${appTerms(usd(monthlyUsd))}`;
+}
+
 /** The question before a new app is created: the price, when billing starts, what is held and when it is released. */
 export function newAppQuestion(appName: string, price: DeployPrice, volumeGb: number | undefined): string {
   const app =
@@ -66,8 +79,7 @@ export function newAppQuestion(appName: string, price: DeployPrice, volumeGb: nu
   return [
     ...parts,
     volumeGb ? "" : "Free accounts can run one Starter app at no charge.",
-    "Billing starts when the app is live and counts only the time it runs.",
-    `When a paid deploy starts, Varity holds one month's maximum of its plan from the account balance (${usd(price.app_monthly_max_usd)} on ${price.smallest_plan}). ${RELEASED}`,
+    appTerms(`${usd(price.app_monthly_max_usd)} on ${price.smallest_plan}`),
   ].filter(Boolean).join(" ");
 }
 

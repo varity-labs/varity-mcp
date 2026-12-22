@@ -4,7 +4,7 @@ import { errorResponse, successResponse } from "../utils/responses.js";
 import { getDeployment, updateDeploymentEnv, VarityPublicApiError } from "../utils/public-api.js";
 import { INFRASTRUCTURE } from "../utils/endpoints.js";
 import { withoutValues } from "../utils/redact.js";
-import { ENV_KEY, projectEnvReader, type ProjectEnvReader } from "./env-file.js";
+import { confirmSend, ENV_KEY, projectEnvReader } from "./env-file.js";
 import { deploymentRef } from "../utils/deployment-ref.js";
 import { restartHold } from "./deploy-price.js";
 
@@ -23,7 +23,7 @@ export function restartNote(billing: Record<string, unknown> | null | undefined)
  * deployment's status instead, because a resend is a second restart.
  */
 export async function setEnv(
-  read_: ProjectEnvReader, deployment: string, projectPath: string, envFile: string, keys: string[], confirm: boolean | undefined
+  server: McpServer, deployment: string, projectPath: string, envFile: string, keys: string[], confirm: boolean | undefined
 ) {
   // Read the app first (J-19): a static site has no settings, so nothing is asked or sent.
   let note = restartNote(null);
@@ -47,7 +47,7 @@ export async function setEnv(
     }
     // Any other read failure: the send path below still refuses safely.
   }
-  const read = await read_(projectPath, envFile, keys, deployment, confirm, note);
+  const read = await projectEnvReader(server)(projectPath, envFile, keys, () => confirmSend(server, keys, deployment, confirm, note));
   if (!read.ok) return read.response;
   return withoutValues(await sendEnv(deployment, read.env, keys, note), Object.values(read.env));
 }
@@ -147,6 +147,6 @@ export function registerSetEnvTool(server: McpServer): void {
       },
     },
     async ({ deployment, path, keys, env_file, confirm }) =>
-      setEnv(projectEnvReader(server), deployment, path, env_file ?? ".env", [...new Set(keys)], confirm)
+      setEnv(server, deployment, path, env_file ?? ".env", [...new Set(keys)], confirm)
   );
 }

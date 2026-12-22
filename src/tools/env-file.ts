@@ -149,7 +149,7 @@ export async function trustedRoots(server: McpServer): Promise<string[]> {
  * when the user confirmed, else the response to return (nothing was sent).
  */
 export async function confirmSend(
-  server: McpServer, keys: readonly string[], target: string, confirm: boolean | undefined, note = "The app will restart."
+  server: McpServer, keys: readonly string[], target: string, confirm: boolean | undefined, note: string
 ) {
   const question = `Set ${keys.join(", ")} on ${target}? ${note}`;
   const answer = await askUser(server, question, "Yes, set these and restart the app");
@@ -163,16 +163,20 @@ export async function confirmSend(
   );
 }
 
-/** Roots check, read and confirmation as one step; injected into the template tools so the remote graph never imports this module. */
+/**
+ * Roots check, read and the caller's question as one step: `ask` runs once the
+ * file is known to hold the settings, and what it returns stops the send.
+ * Injected into the template tools so the remote graph never imports this module.
+ */
 export type ProjectEnvReader = (
-  projectPath: string, envFile: string, keys: readonly string[], target: string, confirm: boolean | undefined, note?: string
+  projectPath: string, envFile: string, keys: readonly string[], ask: () => Promise<ReturnType<typeof successResponse> | ReturnType<typeof errorResponse> | null>
 ) => Promise<EnvRead>;
 
 export function projectEnvReader(server: McpServer): ProjectEnvReader {
-  return async (projectPath, envFile, keys, target, confirm, note) => {
+  return async (projectPath, envFile, keys, ask) => {
     const read = await readProjectEnv(projectPath, envFile, keys, await trustedRoots(server));
     if (!read.ok) return read;
-    const declined = await confirmSend(server, keys, target, confirm, note);
+    const declined = await ask();
     return declined ? { ok: false, response: declined } : read;
   };
 }

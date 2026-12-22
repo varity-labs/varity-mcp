@@ -10,7 +10,7 @@ import {
   VarityPublicApiError,
 } from "../utils/public-api.js";
 import { acceptanceSummary, checkStatusAction, lifecycleAcceptance, startUnconfirmed } from "../utils/lifecycle-acceptance.js";
-import { askUser } from "../utils/ask-user.js";
+import { askBeforePaying, noPrice } from "../utils/ask-user.js";
 import type { CollectedFolder, PackedFolder } from "./pack.js";
 import { newAppQuestion, readDeployPrice, restartHold, type DeployPrice } from "./deploy-price.js";
 import { appLookupRefusal, deployPrivateCopy, type FolderDeploy } from "./deploy-private-copy.js";
@@ -348,22 +348,13 @@ async function deployConsent(server: McpServer, appName: string, consent: Consen
     price = await readDeployPrice(consent.image, consent.volumeGb);
   } catch (err) {
     const refused = err instanceof VarityPublicApiError && err.status !== undefined && err.status < 500 ? err : null;
-    return errorResponse(
-      refused?.code ?? "PRICE_UNAVAILABLE",
-      `${refused?.message ?? "Varity could not read the price of this deploy."} Nothing was deployed or charged.`,
-      refused?.action ?? "Call varity_deploy again in a minute."
-    );
+    if (!refused) return noPrice("deploy", "varity_deploy");
+    return errorResponse(refused.code, `${refused.message} Nothing was deployed or charged.`, refused.action ?? "Check the request and retry.");
   }
   const question = newAppQuestion(appName, price, consent.volumeGb);
-  const answer = await askUser(server, question, "Yes, deploy it and start billing");
-  if (answer === "yes") return null;
-  if (answer === "no") {
-    return errorResponse("DEPLOY_NOT_CONFIRMED", "The user did not confirm, so nothing was deployed or charged.", "Ask the user before trying again.");
-  }
-  return successResponse(
-    { confirmation_required: true, app_name: appName, live: false, sent: false, price },
-    `${question} Nothing has been sent yet. Ask the user; if they agree, call varity_deploy again with the same arguments and confirm: true.`
-  );
+  return askBeforePaying(server, {
+    tool: "varity_deploy", question, yes: "Yes, deploy it and start billing", confirm: consent.confirm, data: { app_name: appName, live: false, price },
+  });
 }
 
 export function registerDeployTool(server: McpServer, localSource?: LocalSource): void {

@@ -21,7 +21,7 @@ const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.j
 const { createVarityServer } = await import("../dist/server.js");
 
 const RUN_ID = "19c9f0b2-5ffa-4391-a096-dd964787f929";
-const TEMPLATE = { id: "demo", name: "Demo", private: false, required_env: [], requiredEnv: [], certification: { state: "certified" } };
+const TEMPLATE = { id: "demo", name: "Demo", private: false, required_env: [], requiredEnv: [], pricing: { monthlyUsd: 14 }, certification: { state: "certified" } };
 const UNCONFIRMED = [504, {
   code: "deploy_acceptance_unconfirmed",
   message: "Varity could not confirm whether this deployment was accepted. It may already be starting.",
@@ -67,7 +67,7 @@ async function callTool(routes, name, args) {
   const client = new Client({ name: "idempotency-test", version: "1" });
   await client.connect(clientSide);
   try {
-    const result = await client.callTool({ name, arguments: name === "varity_deploy" ? { confirm: true, ...args } : args });
+    const result = await client.callTool({ name, arguments: ["varity_deploy", "varity_deploy_template", "varity_deploy_agent"].includes(name) ? { confirm: true, ...args } : args });
     return { out: JSON.parse(result.content[0].text), calls: stub.calls, spawned: existsSync(trap.marker) };
   } finally {
     await client.close();
@@ -88,7 +88,7 @@ test("template list and detail read the public API without a child process", asy
     assert.equal(out.data.count, 1, tool);
     assert.deepEqual(calls.map((call) => call.route), ["GET /api/templates"], tool);
   }
-  const { out, spawned } = await callTool({ "GET /api/templates/demo": [[200, { template: TEMPLATE }]] }, "varity_template_info", { template: "demo" });
+  const { out, spawned } = await callTool({ "GET /api/templates/demo": [[200, { template: { ...TEMPLATE, pricing: null } }]] }, "varity_template_info", { template: "demo" });
   assert.equal(spawned, false);
   assert.equal(out.success, true);
   assert.match(out.message, /Pricing: price unavailable/);

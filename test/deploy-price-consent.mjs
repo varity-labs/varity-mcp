@@ -4,7 +4,7 @@
  * answer that works.
  */
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -28,6 +28,29 @@ const PRICES = {
   "GET /api/pricing?profile=static-site": [200, { monthly_max_usd: 1.17, quote_scope: "account" }],
   [CREATE]: [202, { id: "d1", app_name: "acme-app", status: "deploying", run_id: "19c9f0b2-5ffa-4391-a096-dd964787f929" }],
 };
+const TEMPLATE_CREATE = "POST /api/templates/demo/deploy";
+const MACHINE_CREATE = "POST /api/machines";
+const QUOTE = "POST /api/pricing/machine-quote";
+const template = (extra) => [200, { template: { id: "demo", name: "Demo", private: false, requiredEnv: [], pricing: { monthlyUsd: 23.19 }, ...extra } }];
+Object.assign(PRICES, {
+  "GET /api/templates/demo": template({}),
+  [TEMPLATE_CREATE]: PRICES[CREATE],
+  [QUOTE]: [200, { quote_token: "aq1.token-abcdefgh", hourly_usd: 0.0137, authorization_usd: 0.0274, valid_until: "2999-01-01T00:00:00Z" }],
+  [MACHINE_CREATE]: [202, { machine_id: "m-1", operation: {} }],
+});
+const TEMPLATE_TERMS = [/up to \$23\.19\/month/, /Billing starts when the app is live/, /holds one month's maximum .* \(\$23\.19\)\. .* released/];
+const PAID_CREATES = [
+  ["varity_deploy_template", { template: "demo", name: "shop" }, TEMPLATE_CREATE, [/^Deploy Demo as shop\?/, ...TEMPLATE_TERMS],
+    { "GET /api/templates/demo": template({ pricing: { monthlyUsd: null } }) }],
+  ["varity_deploy_agent", { agent: "demo" }, TEMPLATE_CREATE, [/^Deploy Demo\?/, ...TEMPLATE_TERMS],
+    { "GET /api/templates/demo": template({ pricing: undefined }) }],
+  ["varity_machines_create", {
+    name: "box", profile_id: "mp-0123456789abcdef01234567", os_image: "os-ubuntu-24-04-0123456789ab", ssh_public_key: "ssh-ed25519 AAAA",
+  }, MACHINE_CREATE, [
+    /^Create the CPU virtual machine box\? It costs \$0\.0137\/hour/, /holds \$0\.0274 .* minimum charge .* first 2 hours and is not returned/,
+    /Billing starts when the machine is ready to log in to and runs until you delete it/, /shut down or restarted still costs the same/,
+  ], { [QUOTE]: [200, { quote_token: "aq1.token-abcdefgh" }] }],
+];
 const REPO = { repo_url: "https://github.com/acme/app", app_name: "acme-app" };
 
 /** `answer`: how the client's dialog replies; without it the client has no dialog. */
@@ -73,7 +96,7 @@ test("finding 11: a client with a dialog asks the user the served price; only a 
   assert.equal(creates(yes.calls), 1, yes.calls.join(", "));
 
   const no = await call("varity_deploy", REPO, {}, { action: "decline" });
-  assert.equal(no.out.error.code, "DEPLOY_NOT_CONFIRMED");
+  assert.equal(no.out.error.code, "NOT_CONFIRMED");
   assert.equal(creates(no.calls), 0);
 });
 
@@ -106,8 +129,55 @@ test("finding 11: a call that already confirms is not asked again, dialog or not
 test("finding 11: with no served price nothing is asked, guessed or created", async () => {
   const { out, calls, asked } = await call("varity_deploy", REPO, { "GET /api/pricing?profile=web-app": [503, { code: "x" }] }, { action: "accept", content: { confirm: true } });
   assert.equal(out.success, false);
-  assert.match(out.error.message, /Nothing was deployed or charged\.$/);
+  assert.match(out.error.message, /Nothing was created or charged\.$/);
   assert.equal(asked.length + creates(calls), 0);
+});
+
+for (const [tool, args, create, terms, unpriced] of PAID_CREATES) {
+  test(`${tool}: the served price is agreed before anything is created`, async () => {
+    const sent = (calls) => calls.filter((route) => route === create).length;
+    const ACCEPT = { action: "accept", content: { confirm: true } };
+
+    const yes = await call(tool, args, {}, ACCEPT);
+    assert.equal(yes.asked.length, 1);
+    for (const term of terms) assert.match(yes.asked[0], term);
+    assert.equal(sent(yes.calls), 1);
+
+    const no = await call(tool, args, {}, { action: "decline" });
+    assert.equal(no.out.error.code, "NOT_CONFIRMED");
+    assert.equal(sent(no.calls), 0);
+
+    const first = await call(tool, args);
+    assert.equal(first.out.data.confirmation_required, true);
+    for (const term of terms) assert.match(first.out.message, term);
+    assert.match(first.out.message, new RegExp(`call ${tool} again with the same arguments and confirm: true\\.$`));
+    assert.doesNotMatch(JSON.stringify(first.out), /aq1\./, "the quote token is not shown");
+    assert.equal(sent(first.calls), 0);
+
+    const confirmed = await call(tool, { ...args, confirm: true }, {}, { action: "decline" });
+    assert.equal(confirmed.asked.length, 0);
+    assert.equal(sent(confirmed.calls), 1);
+
+    const noPrice = await call(tool, { ...args, confirm: true }, unpriced);
+    assert.equal(noPrice.out.error.code, "PRICE_UNAVAILABLE");
+    assert.equal(sent(noPrice.calls), 0, "confirm: true cannot agree to a price nobody stated");
+  });
+}
+
+test("a template that needs settings asks once, for the setting names and the price together", async () => {
+  const dir = mkdtempSync(join(process.cwd(), ".consent-"));
+  writeFileSync(join(dir, ".env"), "API_KEY=do-not-show\n");
+  try {
+    const { out, calls, asked } = await call("varity_deploy_template", { template: "demo", path: dir }, {
+      "GET /api/templates/demo": template({ requiredEnv: ["API_KEY"] }),
+    }, { action: "accept", content: { confirm: true } });
+    assert.equal(asked.length, 1);
+    assert.match(asked[0], /^Deploy Demo with API_KEY from your \.env file\? It costs up to \$23\.19/);
+    assert.doesNotMatch(asked[0] + JSON.stringify(out), /do-not-show/);
+    assert.equal(calls.filter((route) => route === TEMPLATE_CREATE).length, 1);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
 });
 
 test("finding 13: varity_create_repo does not say a deploy needs a repository", async () => {
