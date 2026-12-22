@@ -3,6 +3,7 @@ import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { INFRASTRUCTURE } from "./endpoints.js";
 import { usdExact } from "./money.js";
+import { withProgress } from "./progress.js";
 import { callSignal } from "./public-api.js";
 import { errorResponse, successResponse } from "./responses.js";
 
@@ -20,10 +21,10 @@ const ANSWER_TIMEOUT_MS = 240_000;
 export async function askUser(server: McpServer, message: string, yes: string): Promise<"yes" | "no" | "unavailable" | "unanswered"> {
   if (!server.server.getClientCapabilities()?.elicitation?.form) return "unavailable";
   try {
-    const answer = await server.server.elicitInput(
+    const answer = await withProgress("Waiting for you to answer the question.", () => server.server.elicitInput(
       { message, requestedSchema: { type: "object", properties: { confirm: { type: "boolean", title: yes } } } },
       { timeout: ANSWER_TIMEOUT_MS, signal: callSignal() }
-    );
+    ));
     if (answer.action === "cancel") return "unanswered";
     return answer.action === "accept" && answer.content?.confirm === true ? "yes" : "no";
   } catch (err) {

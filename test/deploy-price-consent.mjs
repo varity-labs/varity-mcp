@@ -251,7 +251,7 @@ for (const [tool, args, create, terms, unpriced] of PAID_CREATES) {
   });
 }
 
-/** Calls a tool that the client ends: while the question is open, or (`afterYes`) right after the yes. */
+/** Calls a tool that the client ends (its own time limit sends the same message): while the question is open, or (`afterYes`) right after the yes. */
 async function endedCall(name, args, route, afterYes) {
   const ended = new AbortController();
   const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -264,7 +264,7 @@ async function endedCall(name, args, route, afterYes) {
   }).connect(serverSide);
   const client = new Client({ name: "price", version: "1" }, { capabilities: { elicitation: {}, roots: {} } });
   client.setRequestHandler(ListRootsRequestSchema, async () => ({ roots: [{ uri: pathToFileURL(process.cwd()).href }] }));
-  client.setRequestHandler(ElicitRequestSchema, async (_question, { signal }) => { asked++; if (!afterYes) await wait(120); withdrawn = signal.aborted; return YES; });
+  client.setRequestHandler(ElicitRequestSchema, async (_question, { signal }) => { asked++; if (!afterYes) { ended.abort(); await wait(60); } withdrawn = signal.aborted; return YES; });
   await client.connect(clientSide);
   const calls = [];
   const original = globalThis.fetch;
@@ -277,7 +277,7 @@ async function endedCall(name, args, route, afterYes) {
     return { ok: status < 300, status, json: async () => body };
   };
   try {
-    await assert.rejects(client.callTool({ name, arguments: args }, undefined, afterYes ? { signal: ended.signal } : { timeout: 60 }));
+    await assert.rejects(client.callTool({ name, arguments: args }, undefined, { signal: ended.signal }));
     await wait(200);
     assert.equal(asked, 1, name);
     // The SDK client ignores the withdrawal of request id 0; here the roots question takes that id.
@@ -303,6 +303,112 @@ for (const afterYes of [false, true]) {
     assert.deepEqual(sent, { varity_deploy: 0, varity_deploy_template: 0, varity_deploy_agent: 0, varity_machines_create: 0, varity_set_env: 0 });
   });
 }
+
+/** One `varity_deploy` whose create or upload the test answers with `route`; counts the progress messages the client gets. */
+async function openCall(args, options, route) {
+  const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();
+  await createVarityServer().connect(serverSide);
+  const client = new Client({ name: "price", version: "1" });
+  await client.connect(clientSide);
+  const seen = { progress: [], calls: [] };
+  const deliver = clientSide.onmessage;
+  clientSide.onmessage = (message, extra) => { if (message.method === "notifications/progress") seen.progress.push(message.params); return deliver(message, extra); };
+  const original = { fetch: globalThis.fetch, setInterval: globalThis.setInterval };
+  globalThis.setInterval = (run, ms, ...rest) => original.setInterval(run, ms / 1000, ...rest);
+  globalThis.fetch = async (url, init = {}) => {
+    const { pathname, search } = new URL(url);
+    const sent = `${init.method ?? "GET"} ${pathname}${search}`;
+    seen.calls.push(sent);
+    const [status, body] = (await route(sent)) ?? PRICES[sent] ?? [404, { code: "not_found" }];
+    return { ok: status < 300, status, json: async () => body };
+  };
+  try {
+    seen.result = await client.callTool({ name: "varity_deploy", arguments: { app_name: "acme-app", confirm: true, ...args } }, undefined, options);
+  } catch (err) {
+    seen.ended = err;
+  }
+  seen.close = async () => { Object.assign(globalThis, original); await client.close(); };
+  return seen;
+}
+
+test("a slow folder deploy sends progress to a client that asked for it, none to another, and none after the call ended", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "varity-progress-"));
+  writeFileSync(join(dir, "index.html"), "<h1>hi</h1>\n");
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const slot = "/api/deployments/sources/src_0123456789abcdef0123456789abcdef";
+  let slow = () => wait(1200);
+  const uploads = async (sent) => {
+    if (sent === "POST /api/deployments/sources") return [201, { source_id: "src_0123456789abcdef0123456789abcdef", upload_url: slot, max_bytes: 52428800 }];
+    if (sent === `PUT ${slot}`) { await slow(); return [200, { state: "sealed" }]; }
+  };
+  const saves = async (sent) => {
+    if (sent === "POST /api/deployments/sources") return [404, { code: "uploads_unavailable" }];
+    if (sent === "POST /api/github/hosted-repositories") return [201, { repository: { id: 42, owner: "varity-hosted", name: "u1-acme-app", full_name: "varity-hosted/u1-acme-app", default_branch: "main" } }];
+    if (sent === "POST /api/github/changes") { await slow(); return [201, { commit_sha: "a".repeat(40) }]; }
+  };
+  try {
+    for (const route of [uploads, saves]) {
+      // The call takes longer than the client's limit; only the progress keeps it open.
+      const kept = await openCall({ path: dir }, { timeout: 500, resetTimeoutOnProgress: true, onprogress: () => {} }, route);
+      await kept.close();
+      assert.equal(kept.ended, undefined);
+      assert.equal(JSON.parse(kept.result.content[0].text).data.accepted, true);
+      assert.ok(kept.progress.length > 3);
+      assert.match(kept.progress[0].message, /your folder and starting the deploy\.$/);
+      assert.ok(kept.progress.every(({ progress }, i, all) => i === 0 || progress > all[i - 1].progress), "progress always grows");
+    }
+
+    slow = () => wait(100);
+    const silent = await openCall({ path: dir }, {}, uploads);
+    await silent.close();
+    assert.equal(JSON.parse(silent.result.content[0].text).data.accepted, true);
+    assert.equal(silent.progress.length, 0, "no token, no progress");
+
+    // The client ends the call at the second progress message; the upload goes on for a while after that.
+    const stop = new AbortController();
+    const stopped = new Promise((resolve) => stop.signal.addEventListener("abort", resolve));
+    slow = () => stopped.then(() => wait(200));
+    let heard = 0;
+    const ended = await openCall({ path: dir }, { signal: stop.signal, onprogress: () => { if (++heard === 2) stop.abort(); } }, uploads);
+    assert.ok(ended.ended);
+    await wait(20);
+    const before = ended.progress.length;
+    await wait(300);
+    await ended.close();
+    assert.ok(before > 0);
+    assert.equal(ended.progress.length, before, "nothing after the call ended");
+    assert.equal(creates(ended.calls), 0);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test("the confirming resend after a 504 is not sent once the client has ended the call", async () => {
+  for (const [ends, sent] of [[false, 2], [true, 1]]) {
+    const stop = new AbortController();
+    let creating = 0;
+    const call = await openCall({ repo_url: REPO.repo_url }, { signal: stop.signal }, async (route) => {
+      if (route !== CREATE || creating++ > 0) return undefined;
+      if (ends) stop.abort();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return [504, { code: "deploy_acceptance_unconfirmed" }];
+    });
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    await call.close();
+    assert.equal(creates(call.calls), sent);
+  }
+});
+
+test("varity_redeploy says what the new run holds, from the app's served price", async () => {
+  const { out } = await call("varity_redeploy", { name: "acme-app" }, {
+    "POST /api/deployments/acme-app/redeploy": PRICES[CREATE],
+    "GET /api/deployments/acme-app": [200, { deployment: { id: "d1", status: "live", billing: { fixed_monthly_cost_usd: 14 } } }],
+  });
+  assert.match(out.message, /holds one month's maximum of its price from the account balance \(\$14\.00 for this app\)/);
+  const unread = await call("varity_redeploy", { name: "acme-app" }, { "POST /api/deployments/acme-app/redeploy": PRICES[CREATE] });
+  assert.equal(unread.out.success, true);
+  assert.doesNotMatch(unread.out.message, /\$/, "no amount is made up when none is served");
+});
 
 test("a template that needs settings asks once, for the setting names and the price together", async () => {
   const dir = mkdtempSync(join(process.cwd(), ".consent-"));

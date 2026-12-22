@@ -17,6 +17,7 @@ import {
   type PublicRunAcceptance,
 } from "../utils/public-api.js";
 import { acceptanceSummary, checkStatusAction, lifecycleAcceptance, startUnconfirmed } from "../utils/lifecycle-acceptance.js";
+import { withProgress } from "../utils/progress.js";
 import { acceptedPrice, type DeployPrice } from "./deploy-price.js";
 import type { CollectedFolder } from "./pack.js";
 
@@ -62,8 +63,8 @@ export const PRIVATE_COPY_LIMITS = {
   /** No deploy starts after this. */
   deployDeadlineMs: 200_000,
   /**
-   * No request runs past this: each one's timeout is cut to what is left. claude.ai cuts a tool call at 240 s and shows no
-   * price question, so there the whole call ends in time; a client that shows one may wait longer by the answer.
+   * No request runs past this: each one's timeout is cut to what is left. claude.ai cuts a tool call at 240 s; this
+   * server shows no price question there, so the whole call ends in time. Where it does, the call may last longer by the answer.
    */
   hardDeadlineMs: 230_000,
   /**
@@ -520,7 +521,12 @@ export async function deployPrivateCopy(collected: CollectedFolder, deploy: Fold
   // the app up (deployTarget refuses everything but a served not-found).
   const consent = deploy.consent ? await deploy.consent() : null;
   if (consent) return consent;
+  return withProgress("Saving your folder and starting the deploy.", () => saveAndDeploy(collected, commits, deploy));
+}
 
+/** The requests of a private-copy deploy, after its caps and its consent: save the folder, then update or create the app. */
+async function saveAndDeploy(collected: CollectedFolder, commits: HostedChangeFile[][], deploy: FolderDeploy): Promise<ToolResult | null> {
+  const limits = PRIVATE_COPY_LIMITS;
   const target = await deployTarget(deploy);
   if (!("kind" in target)) return target;
 

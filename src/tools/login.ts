@@ -13,11 +13,11 @@ import {
   startLoopbackSignIn,
   type Grant,
 } from "../utils/oauth-login.js";
+import { PROGRESS_EVERY_MS } from "../utils/progress.js";
 import { DEPLOY_KEY_URL, KEY_SIGN_IN_LINE, publicApiGet, runInCallContext, VarityPublicApiError } from "../utils/public-api.js";
 
 /** How long one varity_login call waits for the browser before answering `pending` (d1-auth §3.9). */
 export const LOGIN_WAIT_MS = 120_000;
-const PROGRESS_EVERY_MS = 10_000;
 
 /** What the agent says to the user before and while sign-in runs (non-coder wording). */
 export const BROWSER_SIGN_IN_LINE = "I'll open a browser tab: confirm there to connect Varity.";

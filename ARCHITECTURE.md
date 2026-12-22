@@ -218,7 +218,10 @@ or release state.
   tool call that the client ends (cancel or timeout) withdraws the question,
   and `sendRequest` refuses every paid request of an ended call (`paid`: the
   creates, the in-place update and `varity_set_env`), so a late yes sends
-  nothing; a request that was already sent is not recalled. A question that is
+  nothing; a request that was already sent is not recalled. While the question
+  is open and while a folder is sent, `withProgress` (`src/utils/progress.ts`)
+  sends MCP progress every 10 s to a client that gave a progress token, so its
+  time limit can be extended. A question that is
   cancelled, fails or runs out of time sends nothing and
   answers `QUESTION_NOT_ANSWERED` (also from `varity_set_env`), which names a
   normal session or the dashboard as the way on. Any other client gets
@@ -237,7 +240,8 @@ or release state.
   settings read from `.env`. A machine uses its own quote: `authorization_usd`
   is both the hold and the minimum charge once the machine has started, and
   only a delete ends billing. The hold text for a live app comes from its
-  served `billing`, and `varity_set_env` uses the same text (`restartHold`).
+  served `billing`; `varity_set_env` and `varity_redeploy` use the same text
+  (`restartHold`).
 - `varity_deploy` refuses to replace a live app name without consent: the
   `replaceConsent` gate (after the local caps, before the first request, on the
   repo/image path and every folder path) returns `confirmation_required` and

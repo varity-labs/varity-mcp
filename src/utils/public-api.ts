@@ -31,6 +31,8 @@ export interface CallContext {
   clientInfo: () => { name?: string; version?: string } | undefined;
   /** Aborts when the client cancels or times out the tool call; absent outside a client's call. */
   signal?: AbortSignal;
+  /** Sends one MCP progress message; absent when the client gave no progress token. */
+  progress?: (message: string) => Promise<void>;
 }
 
 const callContext = new AsyncLocalStorage<CallContext>();
@@ -62,6 +64,8 @@ export function isRemoteCall(): boolean {
 
 /** Aborts when the client has ended the current tool call. */
 export const callSignal = (): AbortSignal | undefined => currentCall().signal;
+/** Sends progress of the current tool call; see `withProgress`. */
+export const callProgress = (): CallContext["progress"] => currentCall().progress;
 
 /** A bounded, low-cardinality token: no spaces, parentheses, separators or private text. */
 function uaToken(value: string | undefined): string {
@@ -377,7 +381,7 @@ async function sendRequest<T>(
   }
   // Checked here, after the last wait before the request: nobody sees its answer, so a retry would pay twice.
   if (options.paid && callSignal()?.aborted) {
-    throw new VarityPublicApiError("The client ended this call before the request was sent, so nothing was started or charged.", "CALL_ENDED");
+    throw new VarityPublicApiError("The client ended this call, so this request was not sent.", "CALL_ENDED");
   }
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), options.timeoutMs ?? PUBLIC_API_GET_TIMEOUT_MS);
@@ -527,6 +531,7 @@ async function idempotentCreate<T>(path: string, body: unknown, keyPrefix: strin
       body,
       idempotencyKey: typeof served === "string" && served ? served : idempotencyKey,
       timeoutMs: left,
+      paid: true,
     });
   }
 }

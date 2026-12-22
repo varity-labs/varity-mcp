@@ -11,6 +11,7 @@ import {
 } from "../utils/public-api.js";
 import { acceptanceSummary, checkStatusAction, lifecycleAcceptance, startUnconfirmed } from "../utils/lifecycle-acceptance.js";
 import { agreedPlanInputs, askBeforePaying, confirmInput, noPrice } from "../utils/ask-user.js";
+import { withProgress } from "../utils/progress.js";
 import type { CollectedFolder, PackedFolder } from "./pack.js";
 import { acceptedPrice, newAppQuestion, readDeployPrice, restartHold, type DeployPrice } from "./deploy-price.js";
 import { appLookupRefusal, deployPrivateCopy, type FolderDeploy } from "./deploy-private-copy.js";
@@ -219,7 +220,8 @@ async function deployFolder(local: LocalSource, folder: string, deploy: FolderDe
     const consent = deploy.consent ? await deploy.consent() : null;
     if (consent) return consent;
     consentChecked = Boolean(deploy.consent);
-    const upload = await uploadFolder(packed, deploy, state);
+    const archive = packed;
+    const upload = await withProgress("Uploading your folder and starting the deploy.", () => uploadFolder(archive, deploy, state));
     if (upload.kind === "done") return upload.result;
     offAnswer = upload.answer;
   }
