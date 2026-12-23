@@ -1,9 +1,9 @@
 /**
  * The repository's one size budget check (engineering#402, PLAN §2.4). It reads
- * `.github/file-budgets.json` and fails when a source file is over `limits.src`
- * lines, a test file over `limits.test` lines or a markdown file over
+ * `.github/file-budgets.json` and fails when a source file is over `limits.src_lines`
+ * lines, a test file over `limits.test_lines` lines or a markdown file over
  * `limits.doc_bytes` bytes without an allowlist entry; when an allowlisted file
- * grows past its recorded number; when AGENTS.md is over `limits.agents_lines`
+ * grows past its recorded `size`; when AGENTS.md is over `limits.agents_lines`
  * lines or CLAUDE.md is not exactly `@AGENTS.md`; when a `keep` path is missing;
  * or when a `forbid` path exists. Lines are counted like `wc -l`.
  * The relative links of AGENTS.md and ARCHITECTURE.md are checked by
@@ -31,8 +31,8 @@ function globRegex(glob) {
 function budgetOf(path, limits) {
   if (path.endsWith(".md")) return { unit: "bytes", limit: limits.doc_bytes };
   if (!CODE.test(path)) return null;
-  if (path.startsWith("test/") || /\.test\.[cm]?[jt]sx?$/.test(path)) return { unit: "lines", limit: limits.test };
-  return { unit: "lines", limit: limits.src };
+  if (path.startsWith("test/") || /\.test\.[cm]?[jt]sx?$/.test(path)) return { unit: "lines", limit: limits.test_lines };
+  return { unit: "lines", limit: limits.src_lines };
 }
 
 function measure(root, path, unit) {
@@ -44,8 +44,24 @@ function exists(root, path) {
   try { readFileSync(join(root, path)); return true; } catch { return false; }
 }
 
+const REQUIRED_LIMITS = ["src_lines", "test_lines", "doc_bytes", "agents_lines"];
+
+/** Throws when a required limit or an allowlist size is missing or not a number, so no rule passes silently. */
+export function validateConfig(config) {
+  for (const key of REQUIRED_LIMITS) {
+    if (typeof config.limits?.[key] !== "number") throw new Error(`file-budgets.json: limits.${key} must be a number`);
+  }
+  for (const [path, entry] of Object.entries(config.allowlist ?? {})) {
+    if (typeof entry?.size !== "number") throw new Error(`file-budgets.json: allowlist["${path}"].size must be a number`);
+  }
+  for (const key of ["exempt", "keep", "forbid"]) {
+    if (!Array.isArray(config[key])) throw new Error(`file-budgets.json: ${key} must be a list`);
+  }
+}
+
 /** Every failure for the tracked `files` under `root`, plus the over-limit `rows` for --report. */
 export function checkBudgets(root, config, files) {
+  validateConfig(config);
   const failures = [];
   const rows = [];
   const exempt = config.exempt.map(globRegex);
@@ -58,7 +74,7 @@ export function checkBudgets(root, config, files) {
     const entry = config.allowlist[path];
     rows.push({ path, size, unit: budget.unit, limit: budget.limit, reason: entry?.reason ?? "NOT ALLOWLISTED" });
     if (!entry) failures.push(`${path}: ${size} ${budget.unit} is over the ${budget.limit} limit and not allowlisted`);
-    else if (size > entry.max) failures.push(`${path}: ${size} ${budget.unit} grew past its allowlisted ${entry.max}`);
+    else if (size > entry.size) failures.push(`${path}: ${size} ${budget.unit} grew past its allowlisted ${entry.size}`);
   }
   const agentsLines = exists(root, "AGENTS.md") ? measure(root, "AGENTS.md", "lines") : 0;
   if (!exists(root, "AGENTS.md")) failures.push("AGENTS.md is missing");
@@ -89,9 +105,9 @@ if (process.argv.includes("--report")) {
       const write = (path, text) => { mkdirSync(dirname(join(dir, path)), { recursive: true }); writeFileSync(join(dir, path), text); };
       const lines = (n) => "x\n".repeat(n);
       const config = {
-        limits: { src: 500, test: 600, doc_bytes: 30000, agents_lines: 150 },
+        limits: { src_lines: 500, test_lines: 600, doc_bytes: 30000, agents_lines: 150 },
         exempt: ["gen/**"],
-        allowlist: { "src/big.ts": { max: 700, reason: "fixture" } },
+        allowlist: { "src/big.ts": { size: 700, reason: "fixture" } },
         keep: ["src/planned.ts"],
         forbid: ["src/retired.ts"],
       };
@@ -128,6 +144,14 @@ if (process.argv.includes("--report")) {
       write("src/planned.ts", lines(1));
       write("src/retired.ts", lines(1));
       assert.match(run(base).join(), /forbidden path exists: src\/retired\.ts/);
+      rmSync(join(dir, "src/retired.ts"));
+
+      const without = (key) => ({ ...config, limits: Object.fromEntries(Object.entries(config.limits).filter(([k]) => k !== key)) });
+      for (const key of ["src_lines", "test_lines", "doc_bytes", "agents_lines"]) {
+        assert.throws(() => checkBudgets(dir, without(key), base), new RegExp(`limits\\.${key} must be a number`));
+      }
+      assert.throws(() => checkBudgets(dir, { ...config, limits: { ...config.limits, src: 500, src_lines: "500" } }, base), /limits\.src_lines must be a number/);
+      assert.throws(() => checkBudgets(dir, { ...config, allowlist: { "src/big.ts": { max: 700, reason: "fixture" } } }, base), /allowlist\["src\/big\.ts"\]\.size must be a number/);
     }
   });
 }
