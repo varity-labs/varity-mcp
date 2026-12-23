@@ -7,15 +7,15 @@
  * env the same way; both paths share one value scrub (`withoutValues`).
  */
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { tempDir } from "./helpers/tmp.mjs";
 
 process.env.VARITY_GATEWAY_URL = "https://gw.test";
 process.env.VARITY_DEPLOY_KEY = "api-key";
-process.env.HOME = mkdtempSync(join(tmpdir(), "varity-setenv-home-"));
+process.env.HOME = tempDir("varity-setenv-home-");
 delete process.env.VARITY_API_KEY;
 
 const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
@@ -24,13 +24,13 @@ const { createVarityServer } = await import("../dist/server.js");
 const { ElicitRequestSchema, ListRootsRequestSchema } = await import("@modelcontextprotocol/sdk/types.js");
 
 /** Every test project lives under this folder, which the test client declares as its root. */
-const WORKSPACE = realpathSync(mkdtempSync(join(tmpdir(), "varity-ws-")));
+const WORKSPACE = realpathSync(tempDir("varity-ws-"));
 
 const SECRET = "sk-test-SECRETVALUE-9f8e7d6c5b4a";
 const OTHER = "second \"quoted\" value 42";
 
 function project(files) {
-  const dir = mkdtempSync(join(WORKSPACE, "proj-"));
+  const dir = tempDir("proj-", WORKSPACE);
   for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, name), text);
   return dir;
 }
@@ -270,7 +270,7 @@ test("template deploy reads required env from .env and scrubs values from accept
 });
 
 test("a project folder outside the client's roots is refused; with no roots, only the working directory is trusted", async () => {
-  const outside = mkdtempSync(join(tmpdir(), "varity-outside-"));
+  const outside = tempDir("varity-outside-");
   writeFileSync(join(outside, ".env"), ENV_TEXT);
   for (const options of [{}, { roots: null }]) {
     const result = await run("varity_set_env", { deployment: "shop", path: outside, keys: ["API_KEY"] }, {}, options);

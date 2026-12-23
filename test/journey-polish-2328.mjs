@@ -7,14 +7,12 @@
  * "Billing has stopped." after delete, and the balance hold wording.
  */
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { test } from "node:test";
+import { tempDir } from "./helpers/tmp.mjs";
 
 process.env.VARITY_GATEWAY_URL = "https://gw.test";
 process.env.VARITY_DEPLOY_KEY = "api-key";
-process.env.HOME = mkdtempSync(join(tmpdir(), "varity-polish-"));
+process.env.HOME = tempDir("varity-polish-");
 delete process.env.VARITY_API_KEY;
 
 const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
@@ -48,7 +46,7 @@ async function call(name, args, routes) {
 
 test("2: doctor with no key leads with 'Not connected yet' and says connected: false; ready keeps its meaning", async () => {
   const { execFileSync } = await import("node:child_process");
-  const home = mkdtempSync(join(tmpdir(), "varity-doctor-"));
+  const home = tempDir("varity-doctor-");
   const script = `
     const { registerDoctorTool } = await import(${JSON.stringify(new URL("../dist/tools/doctor.js", import.meta.url).href)});
     let handler; registerDoctorTool({ registerTool: (_n, _c, fn) => { handler = fn; } });

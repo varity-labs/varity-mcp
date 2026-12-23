@@ -1,0 +1,14 @@
+{
+  "limits": { "src_lines": 500, "test_lines": 600, "doc_bytes": 30000, "agents_lines": 150 },
+  "exempt": [],
+  "allowlist": {
+    "src/utils/public-api.ts": { "size": 921, "reason": "wave-2" },
+    "src/tools/deploy-private-copy.ts": { "size": 604, "reason": "wave-3" },
+    "src/tools/deploy.ts": { "size": 545, "reason": "wave-3" },
+    "src/telemetry.ts": { "size": 527, "reason": "wave-3" },
+    "test/deploy-hosted-repo.mjs": { "size": 797, "reason": "wave-3" },
+    "test/agent-journey-contract.mjs": { "size": 639, "reason": "wave-3" }
+  },
+  "keep": [],
+  "forbid": []
+}
