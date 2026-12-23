@@ -6,15 +6,13 @@
  * configured deploy key as a known value).
  */
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { test } from "node:test";
+import { tempDir } from "./helpers/tmp.mjs";
 
 const KNOWN_KEY = "k3y-known-deploy-value-0001";
 process.env.VARITY_GATEWAY_URL = "https://gw.test";
 process.env.VARITY_DEPLOY_KEY = KNOWN_KEY;
-process.env.HOME = mkdtempSync(join(tmpdir(), "varity-buildlog-"));
+process.env.HOME = tempDir("varity-buildlog-");
 delete process.env.VARITY_API_KEY;
 
 const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
