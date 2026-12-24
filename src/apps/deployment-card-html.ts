@@ -89,6 +89,7 @@ export const DEPLOYMENT_CARD_HTML = `<!doctype html>
   function render(card) {
     if (!card) return;
     revision++;
+    if (card.status === "deleting" || card.status === "deleted") card = { ...card, url: null };
     current = card;
     showServing();
     text("volume", card.own_volume ? "This app has its own volume. Restart and settings changes are unavailable." : "");
@@ -134,9 +135,14 @@ export const DEPLOYMENT_CARD_HTML = `<!doctype html>
   document.getElementById("refresh").addEventListener("click", function () {
     if (!current || !current.id) return;
     var started = ++revision;
+    function refreshFailed() {
+      if (started === revision) render({ ...current, url: null, serving_status: null, failure: "Refresh failed. Try again." });
+    }
     request("tools/call", { name: "varity_show_deployment", arguments: { deployment_id: current.id } }).then(function (result) {
-      if (started === revision && result && !result.isError && result.structuredContent) render(result.structuredContent);
-    }).catch(function () { if (started !== revision) return; text("failure", "Refresh failed. Try again."); document.getElementById("failure").hidden = false; });
+      if (started !== revision) return;
+      if (!result || result.isError || !result.structuredContent) return refreshFailed();
+      render(result.structuredContent);
+    }).catch(refreshFailed);
   });
   initId = nextId;
   request("ui/initialize", {

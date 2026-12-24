@@ -322,3 +322,22 @@ test("a successful old run without an active release revokes the earlier URL bef
     await client.close();
   }
 });
+
+test("failed refresh revokes serving evidence and link while allowing retry", async () => {
+  for (const response of [{ result: { isError: true } }, { result: {} }, { error: { code: -1 } }]) {
+    const frame = await initialized(undefined, { setTimeout: () => {} });
+    const result = CARD_RESULT("https://shop.varity.app");
+    result.params.structuredContent.serving_status = {
+      state: "live", checked_at: new Date().toISOString(), expires_at: new Date(Date.now() + 60000).toISOString(),
+    };
+    frame.dispatch(result);
+    assert.match(frame.element("serving").textContent, /^Live/);
+    frame.element("refresh").click();
+    frame.dispatch({ jsonrpc: "2.0", id: frame.sent.at(-1).message.id, ...response });
+    await frame.flush();
+    assert.equal(frame.element("serving").textContent, "Unverified");
+    assert.equal(frame.element("failure").hidden, false);
+    assert.equal(frame.element("open").disabled, true);
+    assert.equal(frame.element("refresh").disabled, false);
+  }
+});

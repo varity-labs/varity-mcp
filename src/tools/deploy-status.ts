@@ -33,6 +33,7 @@ interface DeploymentRecord {
   run_id: string | null;
   outcome: unknown;
   /** That run's `public_status`; single-deployment reads only, `null` = unobserved. */
+  no_active_release?: boolean;
   run_status?: string | null;
   http_probe?: HttpProbe;
 }
@@ -92,7 +93,7 @@ export function servingState(deployment: DeploymentRecord): string {
   if (deployment.status === "deleted") return "Delete operation succeeded. Access unverified";
   if (urlRetired(deployment)) return deployment.status;
   const stage = ["live", "running", "active", "deployed"].includes(deployment.status) ? "" : deployment.status + ". Serving: ";
-  return `${stage}${servingLabel(deployment.serving_status)}${deployment.url ? ` at ${deployment.url}` : ` (${URL_PENDING})`}`;
+  return `${stage}${servingLabel(deployment.serving_status)}${deployment.url ? ` at ${deployment.url}` : ` (${deployment.no_active_release ? "No active release" : URL_PENDING})`}`;
 }
 
 /** "22 seconds", "3 minutes 5 seconds": elapsed time in plain words. */
@@ -291,7 +292,8 @@ export function applyRun(deployment: DeploymentRecord, run: RunView): void {
   }
   if (run.serving_status) deployment.serving_status = run.serving_status;
   // A retired create still reports success. Missing legacy fields prove nothing.
-  if (run.active_release_id === null && !run.url) {
+  deployment.no_active_release = run.active_release_id === null && !run.url;
+  if (deployment.no_active_release) {
     delete deployment.url;
     deployment.serving_status = servingStatus({});
   }
