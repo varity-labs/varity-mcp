@@ -466,7 +466,7 @@ export function registerDeployStatusTool(server: McpServer, options: { probe: bo
             (recentFailure ? `. ${recentFailure}` : "")
         );
       } catch (err) {
-        return apiFailure(err, "Run varity_login, then retry varity_deploy_status.");
+        return apiFailure(err, "Check the deployment id and account, then retry varity_deploy_status.");
       }
     }
   );

@@ -308,9 +308,9 @@ test("r3/M1: server instructions: stdio routes the local folder to varity_deploy
     await client.close();
   }
   assert.equal(texts.stdio,
-    "Varity deploys the folder the user is working in: call varity_deploy with path set to the absolute project folder. " +
+    "To deploy the current folder, call varity_deploy with its absolute path. " +
     "Varity packs it (honouring .gitignore, keeping secret files on this computer), keeps a private copy and builds it; " +
-    "then call varity_deploy_status with the returned id until it is live. Connect with varity_login; never ask for a key in chat. " +
+    "poll varity_deploy_status by id until run_status is terminal. Report serving_status separately. Connect with varity_login; never ask for a key in chat. " +
     `If varity_deploy answers UPLOAD_UNAVAILABLE, offer Varity's Chat and Build: ${CHAT_AND_BUILD}`);
   assert.match(texts.remote, /varity_deploy \(public repo_url or image\)/);
   assert.match(texts.remote, /Never ask the user for a key in chat\./);

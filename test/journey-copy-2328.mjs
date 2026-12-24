@@ -262,3 +262,8 @@ test("the machine can still be deleting after billing stops", async () => {
   assert.match(out.message, /access unverified/i);
   assert.doesNotMatch(out.message, /deleted/i);
 });
+
+test("A missing deployment gives recovery steps usable on both transports", async () => {
+  const out = await call("varity_deploy_status", { deployment_id: "missing" }, {});
+  assert.match(out.error.suggestion, /deployment id and account/);
+});

@@ -43,7 +43,7 @@ export function registerRemoteToolset(server: McpServer): void {
 export const REMOTE_INSTRUCTIONS =
   "Order: 1) varity_cost_calculator or varity_template_info: monthly price; " +
   "2) varity_deploy (public repo_url or image) or varity_deploy_template; " +
-  "3) varity_deploy_status until live or failed; 4) varity_show_deployment: URL. " +
+  "3) varity_deploy_status until run_status is terminal. Report serving_status separately. 4) varity_show_deployment: URL. " +
   "Apps are charged until varity_delete_deployment. " +
   "Never ask the user for a key in chat. " +
   `If the user has no public GitHub repository, offer Varity's Chat and Build first: ${CHAT_AND_BUILD_URL}`;
