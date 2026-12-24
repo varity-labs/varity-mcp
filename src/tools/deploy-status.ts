@@ -207,7 +207,8 @@ export function truthfulBilling(billing: Record<string, unknown> | null | undefi
 
 export function normalizeDeployment(item: ServedDeployment): DeploymentRecord {
   const name = item.subdomain ?? item.app_name ?? item.appName ?? item.id;
-  const url = item.url ?? item.public_url;
+  const retired = item.deleted_at || item.status === "deleted" || item.status === "deleting";
+  const url = retired ? undefined : item.url ?? item.public_url;
   return {
     // `varity_deploy` returns the operation id; the row id switches from it to
     // a registry id at go-live (journey D F6). Both resolve as input.

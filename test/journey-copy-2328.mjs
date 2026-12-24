@@ -43,13 +43,16 @@ async function call(name, args, routes, calls = []) {
 
 test("J-13: deleting and deleted never say 'URL not assigned yet'", async () => {
   for (const status of ["deleting", "deleted"]) {
-    const row = { id: "op-d", operation_deployment_id: "op-d", app_name: "gone", status, run_id: "run-d" };
+    const row = { id: "op-d", operation_deployment_id: "op-d", app_name: "gone", status, url: "https://reused.varity.app/", run_id: "run-d" };
     const single = await call("varity_deploy_status", { deployment_id: "op-d" }, {
       "/api/deployments/op-d": [200, { deployment: row }],
       "/api/deployments/runs/run-d": [200, { public_status: status }],
     });
     const list = await call("varity_deploy_status", {}, { "/api/deployments": [200, { deployments: [row] }] });
     for (const out of [single, list]) {
+      const record = out.data.deployment ?? out.data.deployments[0];
+      assert.equal(record.url, undefined);
+      assert.ok(!record.http_probe || record.http_probe.outcome === "not_applicable");
       assert.doesNotMatch(out.message, /URL not assigned yet/, `${status}: ${out.message}`);
       assert.match(out.message, new RegExp(status));
     }
@@ -199,6 +202,9 @@ test("J-20: each failed state leads with plain words, never raw codes or 'URL no
       "/api/deployments/runs/run-z": [200, { public_status: "failed", outcome }],
     });
     assert.ok(out.message.startsWith(`Deployment op-z: ${plain}`), out.message);
+      const record = out.data.deployment ?? out.data.deployments[0];
+      assert.equal(record.url, undefined);
+      assert.ok(!record.http_probe || record.http_probe.outcome === "not_applicable");
     assert.doesNotMatch(out.message, /URL not assigned yet|_rejection|_failure|_failed|check_|provider|try again in a few/);
     assert.deepEqual(out.data.outcome, outcome);
   }
