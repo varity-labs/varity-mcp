@@ -112,7 +112,7 @@ test("2.3.31 live: replacing a paid live app needs its price agreed, and a clien
   assert.equal(unseen.out.data.confirmation_required, true);
   assert.match(unseen.out.message, /costs up to \$14\.00\/month, as now\. .* with the same arguments, agreed_monthly_max_usd: 14, agreed_largest_plan_usd: 56 and confirm_replace: true\. Or pass a different app_name/);
   assert.equal(sent(unseen), 0);
-  assert.match(unseen.out.message, /If the new code needs a larger plan, the price and the hold go up to at most \$56\.00\/month \(Pro\)\./);
+  assert.match(unseen.out.message, /If it needs a larger plan, the price and the hold go up to at most \$56\.00\/month \(Pro\), database storage included\./);
   assert.equal(sent(await run({ ...REPO, agreed_monthly_max_usd: 7 }, routes)), 0, "the price is higher than the agreed one");
   for (const other of [15, 9999]) {
     const madeUp = await run({ ...REPO, agreed_monthly_max_usd: other }, routes);
@@ -138,7 +138,7 @@ test("402: replacing a free app needs agreed_monthly_max_usd: 0; with no served 
   const FREE = live({ fixed_monthly_cost_usd: 7, billing_basis: "free_allowance" });
 
   const free = await run(REPO, FREE);
-  assert.match(free.out.message, /It is free on this account, as now\. If the new code needs a larger plan, the price and the hold go up to at most \$56\.00\/month \(Pro\).* agreed_monthly_max_usd: 0, agreed_largest_plan_usd: 56 and confirm_replace: true/);
+  assert.match(free.out.message, /It is free on this account, as now\. .* go up to at most \$56\.00\/month \(Pro\).* agreed_monthly_max_usd: 0, agreed_largest_plan_usd: 56 and confirm_replace: true/);
   assert.equal(sent(free), 0);
   assert.equal(sent(await run({ ...REPO, agreed_monthly_max_usd: 0 }, FREE)), 1);
 

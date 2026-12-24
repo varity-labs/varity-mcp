@@ -219,13 +219,13 @@ or release state.
   (`QUESTION_NOT_ANSWERED`). Any other client gets `confirmation_required` with
   that text and sends nothing until `confirm: true` comes together with every
   agreed price of that answer (`agreed_*_usd`), each exactly the price now, and
-  for a machine its `idempotency_key`, so one agreement makes one machine;
-  anything else is asked again. Without a served price nothing is sent. The server cannot see whether a person
+  for a machine its `idempotency_key` or for a nameless template the generated
+  `name`, so one agreement creates one; anything else is asked again. Without a served price nothing is sent. The server cannot see whether a person
   or the assistant itself answered: only the tool texts say to ask the person.
 - The price comes from the API each time. A new app reads `GET /api/pricing`
   (`src/tools/deploy-price.ts`: smallest and largest plan with the asked
-  storage; for code also the account's static-site price and the storage of an
-  added database); the accepted answer returns it as `price`. `confirm_replace: true` agrees only to replace a live
+  storage, for code also the account's static-site price; the largest then
+  includes the storage of an added database); the accepted answer returns it as `price`. `confirm_replace: true` agrees only to replace a live
   app, by a deploy or a template; it needs the new version's price as
   `agreed_monthly_max_usd` (0 when free) and, for code, that of a larger plan it
   can need (`agreed_largest_plan_usd`). An unserved price answers `PRICE_UNAVAILABLE`. An app that never
@@ -238,16 +238,16 @@ or release state.
   `varity_redeploy` read the app first (`restartTerms`): when the app, its price
   or its billing state is not read, nothing is sent (`APP_NOT_READ`), and a new
   price or a stopped billing is asked about with its price. The
-  $0.01 minimum of a deleted paid app is the one amount written in the code (no
-  route serves it).
-- A restart that stops the app says so before the user confirms (`restartStop`,
-  from the served `resource_profile.attached_resources`): an app with an
-  attached database stops for a short time and keeps its data; a settings change
-  gets the careful sentence. For a replacement (`replaceEffects`) the platform
-  refuses a version that leaves out the stored data (409
-  `persistent_data_would_be_lost`); Redis stores nothing, so the question says
-  that the new version runs without it. `varity_set_env` always asks;
-  `varity_redeploy` only for such a sentence, a new price or stopped billing.
+  $0.01 minimum of a deleted paid app is the one amount in the code: no
+  route serves it.
+- The question says what visitors notice (`visitors`, from the served
+  `resource_profile.attached_resources`): the app stays online, but with an
+  attached database it stops for a short time, as any app may after a settings
+  change. An app with its own volume takes no new
+  version and is refused unasked (`APP_HAS_OWN_VOLUME`). The platform refuses a
+  version that leaves out the stored data (409 `persistent_data_would_be_lost`),
+  not one without Redis. `varity_set_env` always asks,
+  `varity_redeploy` when the app stops or its price changes.
 - No deploy or template replaces a live app name without consent: the
   `replaceQuestion` (after the local caps, before the first request) goes
   through `askBeforePaying`. It reads the app under the gateway's

@@ -66,11 +66,11 @@ export const agreedMonthlyInput = z
 /** varity_deploy states two plans, so it takes both of their prices. */
 export const agreedPlanInputs = {
   agreed_monthly_max_usd: agreedMonthlyInput.describe(
-    "The monthly maximum in USD the user agreed to, copied from this tool's confirmation_required answer: the largest plan's for a new app, the app's own for a replacement (0 when it is free). " +
+    "The monthly maximum in USD the user agreed to, copied from this tool's confirmation_required answer: the largest plan's for a new app (with the storage of an added database), the app's own for a replacement (0 when it is free). " +
     "confirm: true and confirm_replace: true need it, and it must be the exact price now: any other price is asked about again."
   ),
   agreed_largest_plan_usd: agreedMonthlyInput.describe(
-    "Only for a replacement whose confirmation_required answer gives it: the largest plan's monthly maximum in USD the user agreed to, copied from that answer. " +
+    "Only for a replacement whose confirmation_required answer gives it: the largest plan's monthly maximum in USD (with the storage of an added database) the user agreed to, copied from that answer. " +
     "confirm_replace: true then needs it, and it must be the exact price now: any other price is asked about again."
   ),
   agreed_smallest_plan_usd: agreedMonthlyInput.describe(
@@ -113,8 +113,8 @@ export interface Question {
   tool: string; question: string; yes: string; confirm: boolean | undefined; prices: AskedPrice[]; data: Record<string, unknown>;
   /** The argument `confirm` came from, what a refusal says did not happen, and another way on. */
   argument?: "confirm" | "confirm_replace"; nothing?: string; otherwise?: string; refusal?: string;
-  /** The key one agreement is used with, when a repeat of the confirming call would create a second one. */
-  key?: { value: string; given: boolean };
+  /** What ties one agreement to one machine or app, so that a repeat of the confirming call creates no second one. */
+  key?: { argument: "idempotency_key" | "name"; value: string; given: boolean };
 }
 /** What a read of the app and its price leads to: a question, the response that ends the call, or nothing to ask. */
 export type Asked = Question | ReturnType<typeof errorResponse> | ReturnType<typeof successResponse> | null;
@@ -167,9 +167,9 @@ async function askOnce(
   }
   if (answer === "unanswered") return notAnswered(stated, nothing);
   if (confirm === true && prices.every(isAgreed) && key?.given !== false) return null;
-  const again = [...prices.map(({ argument: name, amount }) => `${name}: ${amount}`), ...(key ? [`idempotency_key: "${key.value}"`] : []), `${argument}: true`];
+  const again = [...prices.map(({ argument: name, amount }) => `${name}: ${amount}`), ...(key ? [`${key.argument}: "${key.value}"`] : []), `${argument}: true`];
   return successResponse(
-    { confirmation_required: true, sent: false, ...data, ...(key ? { idempotency_key: key.value } : {}) },
+    { confirmation_required: true, sent: false, ...data, ...(key ? { [key.argument]: key.value } : {}) },
     `${stated} Nothing has been sent yet. Ask the user; if they agree, call ${tool} again with the same arguments` +
     `${again.length > 1 ? `, ${again.slice(0, -1).join(", ")}` : ""} and ${again.at(-1)}.${otherwise}`
   );

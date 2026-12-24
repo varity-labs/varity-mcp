@@ -50,7 +50,8 @@ test("template deploy acceptance repeats the monthly maximum", async () => {
     "GET /api/templates/demo": [200, { template: TEMPLATE }],
     "POST /api/templates/demo/deploy": [202, { id: "d-1", run_id: RUN_ID }],
     [`GET /api/deployments/runs/${RUN_ID}`]: [200, { public_status: "deploying" }],
-  }, "varity_deploy_template", { template: "demo", confirm: true, agreed_monthly_max_usd: 29.6 });
+    "GET /api/deployments/my-demo": [404, { code: "deployment_not_found" }],
+  }, "varity_deploy_template", { template: "demo", name: "my-demo", confirm: true, agreed_monthly_max_usd: 29.6 });
   assert.match(out.message, /up to \$29\.60\/month \(monthly maximum, USD\)/);
 });
 

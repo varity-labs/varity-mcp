@@ -416,7 +416,7 @@ export function registerDeployTool(server: McpServer, localSource?: LocalSource)
           .int()
           .optional()
           .describe(
-            "Persistent volume size in GB for the app container (survives restart/redeploy). " +
+            "Persistent volume size in GB for the app container. An app with its own volume cannot be restarted or given a new version. " +
             "Use for stateful apps (databases, n8n, Ghost, etc.). Requires volume_path."
           ),
         volume_path: z

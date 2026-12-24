@@ -16,7 +16,8 @@ import { errorResponse } from "../utils/responses.js";
  * settled on a 15-minute cycle after the app stops, which can wait one cycle.
  */
 
-const RELEASED = "What you do not use is released, usually within 30 minutes after the app stops.";
+/** What a start holds, and when it is released. */
+const holds = (amount: string) => `Varity holds one month's price from your balance (${amount}) and releases what you do not use, usually within 30 minutes after the app stops.`;
 
 /** What running time costs. An app that is free when it is deleted owes no minimum. */
 export const RUNNING_TIME = "only for the time it runs, but a paid app that is deleted costs at least $0.01 in total";
@@ -24,11 +25,12 @@ export const RUNNING_TIME = "only for the time it runs, but a paid app that is d
 export interface DeployPrice {
   app_monthly_max_usd: number;
   smallest_plan: string;
+  /** With the storage of an added database when the deploy is from code. */
   largest_plan_monthly_max_usd: number;
   largest_plan: string;
   /** This account's price for one more static site; absent for an image, like the next one. */
   static_site_monthly_usd?: number;
-  /** The storage of a database that Varity adds when the code uses one, which no plan price includes. */
+  /** The storage of a database that Varity adds when the code uses one, which the smallest plan price does not include. */
   database_storage?: { gb: number; monthly_usd: number };
 }
 
@@ -43,12 +45,16 @@ function planName(data: Record<string, unknown>): string {
   return name;
 }
 
-/** The price list's storage of an added database; the largest plan holds one in any case. */
-async function readDatabaseStorage(): Promise<{ gb: number; monthly_usd: number }> {
-  const { attached_services } = await getPublicProfilePricing("web-app", { preset: "pro", services: "postgres" });
-  const [database] = (attached_services ?? []) as { storage_gb?: unknown; monthly_amount_usd?: unknown }[];
-  if (typeof database?.storage_gb !== "number" || typeof database.monthly_amount_usd !== "number") throw new Error("no storage price served");
-  return { gb: database.storage_gb, monthly_usd: database.monthly_amount_usd };
+interface LargestPlan { monthly_max_usd: number; name: string; database?: DeployPrice["database_storage"] }
+
+/** The largest plan with `volumeGb` of storage; for code also the price list's storage of an added database, which its price then includes. */
+async function readLargest(volumeGb: number | undefined, code: boolean): Promise<LargestPlan> {
+  const served = await getPublicProfilePricing("web-app", { persistent_gb: volumeGb, preset: "pro", ...(code ? { services: "postgres" } : {}) });
+  const plan = { monthly_max_usd: maximum(served), name: planName(served) };
+  if (!code) return plan;
+  const [added] = (served.attached_services ?? []) as { storage_gb?: unknown; monthly_amount_usd?: unknown }[];
+  if (typeof added?.storage_gb !== "number" || typeof added.monthly_amount_usd !== "number") throw new Error("no storage price served");
+  return { ...plan, database: { gb: added.storage_gb, monthly_usd: added.monthly_amount_usd } };
 }
 
 /** The static-site price of this account: only a quote for the account is this user's price (FX-1). */
@@ -60,33 +66,30 @@ async function readStaticSite(): Promise<number> {
 
 /** The served price of a deploy about to start; throws when any part of it cannot be read. */
 export async function readDeployPrice(image: boolean, volumeGb: number | undefined): Promise<DeployPrice> {
-  const storage = { persistent_gb: volumeGb };
-  const [smallest, largest, site, database] = await Promise.all([
-    getPublicProfilePricing("web-app", storage),
-    getPublicProfilePricing("web-app", { ...storage, preset: "pro" }),
+  const [smallest, largest, site] = await Promise.all([
+    getPublicProfilePricing("web-app", { persistent_gb: volumeGb }),
+    readLargest(volumeGb, !image),
     image ? undefined : readStaticSite(),
-    image ? undefined : readDatabaseStorage(),
   ]);
   return {
     app_monthly_max_usd: maximum(smallest),
     smallest_plan: planName(smallest),
-    largest_plan_monthly_max_usd: maximum(largest),
-    largest_plan: planName(largest),
-    ...(site === undefined ? {} : { static_site_monthly_usd: site, database_storage: database }),
+    largest_plan_monthly_max_usd: largest.monthly_max_usd,
+    largest_plan: largest.name,
+    ...(site === undefined ? {} : { static_site_monthly_usd: site, database_storage: largest.database }),
   };
 }
 
 /**
  * The highest plan a live app's new version can take, with its storage; throws
- * when it cannot be read. The price list takes one volume (at most 100 GB), so
- * the storage of an attached database is added at its served price.
+ * when it cannot be read. The storage of a database the app already has is
+ * added at its served price.
  */
-export async function readLargestPlan(app: PublicDeployment, addedGb: number): Promise<{ monthly_max_usd: number; name: string }> {
-  const ownGb = app.resource_profile?.persistent_storage_gb ?? 0;
-  const served = await getPublicProfilePricing("web-app", { persistent_gb: ownGb + addedGb, preset: "pro" });
-  const attachedGb = Number(app.billing?.persistentStorageGb ?? ownGb) - ownGb;
+async function readLargestPlan(app: PublicDeployment, addedGb: number, code: boolean): Promise<LargestPlan> {
+  const largest = await readLargest(addedGb, code);
+  const attachedGb = Number(app.billing?.persistentStorageGb ?? 0);
   const attachedUsd = attachedGb > 0 ? (attachedGb * Number(app.billing?.storageUsdPerGbMonthE8)) / 1e8 : 0;
-  return { monthly_max_usd: Math.round((maximum(served) + attachedUsd) * 100) / 100, name: planName(served) };
+  return { ...largest, monthly_max_usd: Math.round((largest.monthly_max_usd + attachedUsd) * 100) / 100 };
 }
 
 /** The price an accepted new deploy was agreed at: the answer's `price` and its sentence. Empty for a replaced app. */
@@ -101,16 +104,15 @@ export function acceptedPrice(price: DeployPrice | undefined): { data: { price?:
   };
 }
 
-/** The price of a database's storage, which comes on top of every plan price; "" for an image, which brings none. */
+/** The price of a database's storage; "" for an image, which brings none. */
 const databaseStorage = (when: string, storage: DeployPrice["database_storage"]) =>
   storage ? `${when} a database, its ${storage.gb} GB of storage adds ${usd(storage.monthly_usd)}/month.` : "";
-
-/** What a start holds when the app holds nothing yet. */
-const startHold = (held: string) => `When it starts, Varity holds one month's price from your balance (${held}). ${RELEASED}`;
+/** Said after a largest amount that has that storage in it. */
+const included = (storage: DeployPrice["database_storage"]) => (storage ? ", database storage included" : "");
 
 /** When an app's billing starts, what a paid start holds and when that is released. */
 function appTerms(held: string): string {
-  return `Billing starts when the app is live. You pay ${RUNNING_TIME}. ${startHold(held)}`;
+  return `Billing starts when the app is live. You pay ${RUNNING_TIME}. When it starts, ${holds(held)}`;
 }
 
 /** The price and terms of a template deploy, from its served catalog price. */
@@ -123,75 +125,82 @@ export function newAppQuestion(appName: string, price: DeployPrice, volumeGb: nu
   const site = price.static_site_monthly_usd;
   return [
     `Deploy ${appName}?`,
-    site === undefined ? "It costs" : "Varity first reads the code to see what it is. An app with a server costs",
+    site === undefined ? "It costs" : "An app with a server costs",
     `up to ${usd(price.app_monthly_max_usd)}/month (USD) on the smallest plan (${price.smallest_plan})${volumeGb ? `, with ${volumeGb} GB of storage` : ""}.`,
-    `If it needs a larger plan, it costs at most ${usd(price.largest_plan_monthly_max_usd)}/month (${price.largest_plan}).`,
-    site === undefined ? "" : `A static site (only files, no server) ${site === 0 ? "is free on this account right now" : `costs ${usd(site)}/month on this account`}.`,
     databaseStorage("If the code uses", price.database_storage),
-    volumeGb ? "" : "Free accounts can run one Starter app at no charge.",
+    `If the app needs a larger plan, it costs at most ${usd(price.largest_plan_monthly_max_usd)}/month (${price.largest_plan})${included(price.database_storage)}.`,
+    site === undefined ? "" : `A static site (only files, no server) ${site === 0 ? "is free on this account right now" : `costs ${usd(site)}/month on this account`}.`,
     appTerms(`${usd(price.app_monthly_max_usd)} on ${price.smallest_plan}`),
   ].filter(Boolean).join(" ");
 }
 
-/** The attached services of a live app that keep data on disk, and its own volume; null when that was not served. */
-function storedData(app: PublicDeployment): { database: boolean; redis: boolean; names: string[] } | null {
+/** The attached services of a live app that keep data on disk; null when that was not served. */
+function storedData(app: PublicDeployment): { names: string[]; redis: boolean } | null {
   const attached = app.resource_profile?.attached_resources;
-  if (!attached) return null;
-  const services = attached.filter((service) => (service.size_gb ?? 0) > 0).map((service) => service.service ?? "a database");
-  const ownGb = app.resource_profile?.persistent_storage_gb ?? 0;
-  return {
-    database: services.length > 0, redis: attached.some(({ service }) => service === "redis"),
-    names: [...services, ...(ownGb > 0 ? [`its own ${ownGb} GB volume`] : [])],
-  };
+  return attached ? {
+    names: attached.filter((service) => (service.size_gb ?? 0) > 0).map((service) => service.service ?? "a database"),
+    redis: attached.some(({ service }) => service === "redis"),
+  } : null;
 }
 
-const NO_DATA = "The app has no database or storage volume, so nothing is stored; files it wrote while running are lost.";
+const STAYS_ONLINE = "The app stays online; visitors move to the new copy when it is ready.";
+const MAY_BE_AWAY = "The app may be away for a short time.";
+const FILES_LOST = "Files the app wrote while running are lost.";
 
 /**
- * What visitors notice when a live app restarts; "" when nothing stops, as for
- * a static site, which has no running copy. An app with an attached database is
- * updated where its data is, so its old copy stops first. A settings change can
- * do that to any app.
+ * What visitors notice when a live app restarts or gets a new version; "" for
+ * a static site and an app that does not run. The old copy serves until the new
+ * one is ready, except where the platform updates the app in place: with an
+ * attached service that stores data, and after a settings change.
  */
-function restartStop(app: PublicDeployment, settingsChange = false): string {
-  if (app.runtime === "static") return "";
+function visitors(app: PublicDeployment, settingsChange = false): string {
+  if (app.runtime === "static" || app.billing?.state === "stopped") return "";
   const data = storedData(app);
-  if (data?.database) return "The app stops for a short time while it restarts.";
-  return data && !settingsChange ? "" : "The app may be away for a short time while it restarts.";
+  if (settingsChange || !data) return MAY_BE_AWAY;
+  return data.names.length ? "The app stops for a short time while it restarts." : STAYS_ONLINE;
 }
 
-/** What a restart does to the stored data: the platform keeps it, and refuses to restart an app with a volume of its own. */
+/** What a restart does to the stored data. */
 function restartData(app: PublicDeployment): string {
   if (app.runtime === "static") return "";
   const data = storedData(app);
   if (!data) return "If the app has a database, its data is kept.";
-  return data.names.length ? `The app's data in ${data.names.join(" and ")} is kept.` : data.redis ? "What Redis holds in memory can be lost." : NO_DATA;
+  if (data.names.length) return `The app's data in ${data.names.join(" and ")} is kept.`;
+  return data.redis ? `What Redis holds in memory can be lost. ${FILES_LOST}` : FILES_LOST;
 }
 
 /**
- * What a new version of a live app does to its visitors and its data. Whether
- * the new code still uses the attached database is not known here; the platform
- * refuses a version that leaves it out (409 `persistent_data_would_be_lost`)
- * and keeps the app as it is. Redis stores nothing on disk, so a version without
- * it is not refused, and no deploy of this server can name it.
+ * What a new version of a live app does to its data. Whether the new code still
+ * uses the attached database is not known here; the platform refuses a version
+ * that leaves it out (409 `persistent_data_would_be_lost`) and keeps the app as
+ * it is. Redis stores nothing on disk, so a version without it is not refused,
+ * and no deploy of this server can name it.
  */
-function replaceEffects(app: PublicDeployment): { stop: string; data: string } {
-  if (app.runtime === "static") return { stop: "The running version is replaced.", data: "The app is a static site, so it has no stored data." };
-  const stop = "The running version is replaced, and the app may be away for a short time.";
+function replaceData(app: PublicDeployment): string {
+  if (app.runtime === "static") return "";
   const data = storedData(app);
-  if (!data) {
-    return { stop, data: "Varity could not read whether it has a database or storage: if it does, Varity refuses a new version without it, and the running version stays." };
-  }
+  if (!data) return "Varity could not read whether the app has a database: if it does, Varity refuses a new version without it, and the running version stays.";
   const { names, redis } = data;
-  return { stop, data: [
+  return [
     names.length > 0 && `The app's data in ${names.join(" and ")} is kept: Varity refuses a new version without ${names.length > 1 ? "them" : "it"}, and the running version stays.`,
     redis && "The app uses Redis, which this tool cannot add: the new version runs without it. To keep Redis, use the Varity CLI or dashboard.",
-    !names.length && !redis && NO_DATA,
-  ].filter(Boolean).join(" ") };
+    !names.length && FILES_LOST,
+  ].filter(Boolean).join(" ");
+}
+
+/** The platform updates no app whose own container has a volume, so nothing is asked about one; null for any other app. */
+function ownVolumeRefusal(name: string, app: PublicDeployment, action: string) {
+  const gb = app.resource_profile?.persistent_storage_gb ?? 0;
+  return gb > 0 ? errorResponse(
+    "APP_HAS_OWN_VOLUME",
+    `${name} keeps its data on its own ${gb} GB volume, which cannot move to a new copy of the app, so Varity refuses a restart and every new version of it. Nothing was sent or changed.`,
+    action
+  ) : null;
 }
 
 /** A live app's price now and after its next start. */
-function priceChange(now: number, next: number): string {
+function priceChange(billing: Billing, now: number, next: number): string {
+  if (billing?.state === "stopped") return `Its billing has stopped, and this starts it again${next === 0 ? ": it is free on this account now" : ` at up to ${usd(next)}/month`}.`;
   const at = now === 0 ? "is free on this account" : `costs up to ${usd(now)}/month`;
   if (next === now) return `It ${at}, as now.`;
   return `It ${at} now and ${next === 0 ? "is free" : now === 0 ? `costs up to ${usd(next)}/month` : `up to ${usd(next)}/month`} after this.`;
@@ -254,43 +263,42 @@ export interface RestartTerms { asks: boolean; text: string; prices: AskedPrice[
 
 /**
  * The terms of a restart (`varity_redeploy`, `varity_set_env`), or the refusal
- * when the price or the billing state is not served: nothing is sent then.
+ * when the price or the billing state is not served, or the platform would
+ * refuse it: nothing is sent then.
  */
 export function restartTerms(name: string, app: PublicDeployment, agreed: number | undefined, settingsChange = false): RestartTerms | ReturnType<typeof errorResponse> {
+  const refusal = ownVolumeRefusal(name, app, `Tell the user. ${name} keeps running as it is; a change needs a separate app with another name.`);
+  if (refusal) return refusal;
   const [now, next, state] = [servedMonthly(app.billing), nextMonthly(app.billing), app.billing?.state];
   if (now === null || next === null) return notRead(`the price of ${name}`, name, false);
   if (state !== "active" && state !== "stopped") return notRead(`whether ${name} is billed right now`, name, false);
-  const stopped = state === "stopped";
-  const newPrice = stopped || next !== now;
-  const stop = restartStop(app, settingsChange);
-  const price = stopped
-    ? `Its billing has stopped, and the restart starts it again${next === 0 ? ": it is free on this account now" : ` at up to ${usd(next)}/month`}.`
-    : priceChange(now, next);
+  const newPrice = state === "stopped" || next !== now;
+  const stop = visitors(app, settingsChange);
   const hold = restartHold(app.billing, next);
   return {
-    asks: Boolean(stop) || newPrice, hold,
-    text: [stop || (app.runtime === "static" ? "" : "The app may be away for a short time while it restarts."), price, restartData(app), hold].filter(Boolean).join(" "),
+    asks: newPrice || (stop !== "" && stop !== STAYS_ONLINE), hold,
+    text: [stop, priceChange(app.billing, now, next), restartData(app), hold].filter(Boolean).join(" "),
     prices: newPrice ? [{ amount: next, agreed, argument: "agreed_monthly_max_usd" }] : [],
   };
 }
 
+/** In a month's last two hours (UTC) a start also holds the next month, until this month is billed. */
+function monthEnds(now = new Date()): boolean {
+  return Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1) - now.getTime() <= 2 * 3_600_000;
+}
+
 /**
  * What a new run of a live app holds, from its served `billing`; `monthly` is
- * what the new run costs. The runs of one month share one hold, except in the
- * month's last two hours: the next month's hold then stands beside this one
- * until this month is billed. Without a price, what any restart holds.
+ * what the new run costs. The runs of one month share one hold, except at the
+ * end of the month. Without a price, what any restart holds.
  */
 export function restartHold(billing: Billing, monthly = nextMonthly(billing)): string {
   if (monthly === 0) return "It is free on this account, so nothing is held from your balance.";
   if (monthly === null) return "Varity holds one month's price from your balance while an app runs; a restart at the same price normally holds nothing more.";
-  if (billing?.state === "stopped") return startHold(usd(monthly));
-  const now = servedMonthly(billing) ?? 0;
-  return (
-    (monthly > now
-      ? `Varity holds one month's price from your balance for it: ${usd(monthly)}, which is ${usd(monthly - now)} more than now. `
-      : `Varity already holds one month's price from your balance for it (${usd(now)}), and holds nothing more now. `) +
-    `In the last two hours of a month (UTC), it can hold another ${usd(monthly)} for a few hours. ${RELEASED}`
-  );
+  if (billing?.state === "stopped") return holds(usd(monthly));
+  const more = monthly - (servedMonthly(billing) ?? 0);
+  return holds(`${usd(monthly)}${more > 0 ? `, ${usd(more)} more than now` : ""}`) +
+    (monthEnds() ? ` The month is about to end, so Varity can hold another ${usd(monthly)} for a few hours.` : "");
 }
 
 /**
@@ -305,38 +313,40 @@ export async function replaceQuestion(
   appName: string, app: PublicDeployment, consent: Omit<Consent, "answerMs">, template?: { tool: string; label: string; monthlyUsd: number }
 ): Promise<Asked> {
   const tool = template?.tool ?? "varity_deploy";
-  const addedGb = consent.volumeGb === undefined ? 0 : consent.volumeGb - (app.resource_profile?.persistent_storage_gb ?? 0);
+  const nameArgument = template ? "name" : "app_name";
+  const refusal = ownVolumeRefusal(appName, app, `Pass a different ${nameArgument} to deploy a separate app; ${appName} and its data stay as they are.`);
+  if (refusal) return refusal;
+  const addedGb = consent.volumeGb ?? 0;
   const [now, next] = [servedMonthly(app.billing), template ? template.monthlyUsd : nextMonthly(app.billing, addedGb)];
   if (now === null || next === null) {
-    return noPrice("app", tool, ` If the price is still not there, update ${appName} in the Varity dashboard (${INFRASTRUCTURE.DASHBOARD}), or pass a different ${template ? "name" : "app_name"} to deploy a separate app.`);
+    return noPrice("app", tool, ` If the price is still not there, update ${appName} in the Varity dashboard (${INFRASTRUCTURE.DASHBOARD}), or pass a different ${nameArgument} to deploy a separate app.`);
   }
-  let largest: Awaited<ReturnType<typeof readLargestPlan>> | undefined;
-  let database: DeployPrice["database_storage"];
+  let largest: LargestPlan | undefined;
   try {
-    if (!template) [largest, database] = await Promise.all([readLargestPlan(app, addedGb), consent.image ? undefined : readDatabaseStorage()]);
+    if (!template) largest = await readLargestPlan(app, addedGb, !consent.image);
   } catch (err) {
     return priceRefusal(err);
   }
   const larger = largest && largest.monthly_max_usd > next ? largest : undefined;
-  const { stop, data } = replaceEffects(app);
   return {
     tool, argument: "confirm_replace", confirm: consent.confirmReplace, yes: "Yes, replace the live app",
     question: [
-      `Replace the live app ${appName} at ${app.public_url ?? app.url ?? "its current address"} with ${template?.label ?? "the new code"}? ${stop} ${priceChange(now, next)}`,
-      larger && `If the new code needs a larger plan, the price and the hold go up to at most ${usd(larger.monthly_max_usd)}/month (${larger.name}).`,
-      databaseStorage("If the new code adds", database), data, restartHold(app.billing, next),
+      `Replace the live app ${appName} at ${app.public_url ?? app.url ?? "its current address"} with ${template?.label ?? "the new code"}?`,
+      visitors(app), priceChange(app.billing, now, next), databaseStorage("If the new code adds", largest?.database),
+      larger && `If it needs a larger plan, the price and the hold go up to at most ${usd(larger.monthly_max_usd)}/month (${larger.name})${included(larger.database)}.`,
+      replaceData(app), restartHold(app.billing, next),
     ].filter(Boolean).join(" "),
     prices: [
       { amount: next, agreed: consent.agreedMonthlyUsd, argument: "agreed_monthly_max_usd" },
       ...(larger ? [{ amount: larger.monthly_max_usd, agreed: consent.agreedLargestPlanUsd, argument: "agreed_largest_plan_usd" as const }] : []),
     ],
     nothing: "nothing was sent and the live app was not changed",
-    otherwise: ` Or pass a different ${template ? "name" : "app_name"} to deploy a separate app.`,
+    otherwise: ` Or pass a different ${nameArgument} to deploy a separate app.`,
     data: {
       app_name: appName, live: true,
       price: {
         monthly_max_usd: next, ...(largest ? { largest_plan_monthly_max_usd: largest.monthly_max_usd, largest_plan: largest.name } : {}),
-        ...(database ? { database_storage: database } : {}),
+        ...(largest?.database ? { database_storage: largest.database } : {}),
       },
     },
   };

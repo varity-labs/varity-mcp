@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { successResponse, errorResponse } from "../utils/responses.js";
@@ -13,6 +14,7 @@ import { agreedMonthlyInput, askBeforePaying, ASKS_FIRST, confirmInput, confirmR
 import { monthlyMaximum } from "../utils/money.js";
 import { liveApp } from "./deploy.js";
 import { replaceQuestion, templateTerms } from "./deploy-price.js";
+import { locatorName } from "./deploy-private-copy.js";
 import { withoutValues } from "../utils/redact.js";
 import type { ProjectEnvReader } from "./env-file.js";
 
@@ -151,8 +153,10 @@ async function templateInfo(id: string) {
 
 async function deployTemplate(
   server: McpServer, tool: string, templateId: string,
-  { name, confirm, confirmReplace, agreed, envSource }: { name?: string; confirm?: boolean; confirmReplace?: boolean; agreed?: number; envSource?: TemplateEnvSource }
+  { name: given, confirm, confirmReplace, agreed, envSource }: { name?: string; confirm?: boolean; confirmReplace?: boolean; agreed?: number; envSource?: TemplateEnvSource }
 ) {
+  // Without a name the platform makes one up for each create, so a repeated call would make a second app.
+  const name = given || `${locatorName(templateId).slice(0, 54)}-${randomUUID().slice(0, 8)}`;
   let template!: TemplateMeta;
   let needed: string[] | undefined;
   const read = async (): Promise<Asked> => {
@@ -171,17 +175,18 @@ async function deployTemplate(
     const names = `${requiredEnv.join(", ")} from your ${envSource?.envFile ?? ".env"} file`;
     const label = template.name ?? template.id;
     // A create with the name of a live app replaces that app (mcp#111): the same question as varity_deploy.
-    const live = name ? await liveApp(name) : null;
+    const live = given ? await liveApp(name) : null;
     if (live) {
       return "content" in live ? live : replaceQuestion(
-        name!, live.app, { confirmReplace, agreedMonthlyUsd: agreed, image: true }, { tool, label: envFromFile ? `${label} and ${names}` : label, monthlyUsd }
+        name, live.app, { confirmReplace, agreedMonthlyUsd: agreed, image: true }, { tool, label: envFromFile ? `${label} and ${names}` : label, monthlyUsd }
       );
     }
     return {
       tool, confirm, yes: "Yes, deploy it and start billing",
       prices: [{ amount: monthlyUsd, agreed, argument: "agreed_monthly_max_usd" }],
-      question: `Deploy ${label}${name ? ` as ${name}` : ""}${envFromFile ? ` with ${names}` : ""}? ${templateTerms(monthlyUsd)}`,
-      data: { template: template.id, name: name ?? null, price: { monthly_max_usd: monthlyUsd }, ...(envFromFile ? { keys: requiredEnv } : {}) },
+      ...(given ? {} : { key: { argument: "name", value: name, given: false } }),
+      question: `Deploy ${label} as ${name}${envFromFile ? ` with ${names}` : ""}? ${templateTerms(monthlyUsd)}`,
+      data: { template: template.id, name, price: { monthly_max_usd: monthlyUsd }, ...(envFromFile ? { keys: requiredEnv } : {}) },
     };
   };
   const first = await read();
@@ -280,7 +285,7 @@ export function registerTemplateTools(server: McpServer, readEnv?: ProjectEnvRea
         name: z
           .string()
           .optional()
-          .describe("Memorable deployment name. Defaults to <template>-derived name if omitted. The name of a live app replaces that app, after the user agreed."),
+          .describe("Memorable deployment name. If omitted, this tool makes one up, and the confirmation_required answer gives it: confirm: true needs it, so that a repeated call creates no second app. The name of a live app replaces that app, after the user agreed."),
         ...(readEnv ? envInputs : {}),
         confirm: confirmInput,
         agreed_monthly_max_usd: agreedMonthlyInput,
@@ -336,7 +341,7 @@ export function registerAgentTools(server: McpServer, readEnv?: ProjectEnvReader
         name: z
           .string()
           .optional()
-          .describe("Memorable deployment name. Defaults to <template>-derived name if omitted. The name of a live app replaces that app, after the user agreed."),
+          .describe("Memorable deployment name. If omitted, this tool makes one up, and the confirmation_required answer gives it: confirm: true needs it, so that a repeated call creates no second app. The name of a live app replaces that app, after the user agreed."),
         confirm: confirmInput,
         agreed_monthly_max_usd: agreedMonthlyInput,
         confirm_replace: confirmReplaceInput,

@@ -79,9 +79,8 @@ async function run(name, args, routes, { roots = [WORKSPACE], elicit } = {}) {
 
 /** What a restart of the $7.00 stub app holds and when it is released. */
 const RESTART =
-  "Your app restarts to use the new settings. The app may be away for a short time while it restarts. It costs up to $7.00/month, as now. If the app has a database, its data is kept. " +
-  "Varity already holds one month's price from your balance for it ($7.00), and holds nothing more now. In the last two hours of a month (UTC), it can hold another $7.00 for a few hours. " +
-  "What you do not use is released, usually within 30 minutes after the app stops.";
+  "Your app restarts to use the new settings. The app may be away for a short time. It costs up to $7.00/month, as now. If the app has a database, its data is kept. " +
+  "Varity holds one month's price from your balance ($7.00) and releases what you do not use, usually within 30 minutes after the app stops.";
 const ACCEPTED = [202, { id: "d1", status: "redeploying", run_id: "run-1", env: { keys: ["API_KEY", "OTHER"], count: 2 } }];
 const ENV_TEXT = `# settings\nexport API_KEY=${SECRET}\nOTHER="${OTHER.replace(/"/g, '\\"')}"\nUNUSED=nope\n`;
 
@@ -248,7 +247,8 @@ const TEMPLATE = {
 
 test("template deploy reads required env from .env and scrubs values from accepted output and errors", async () => {
   const dir = project({ ".env": ENV_TEXT });
-  const ok = await run("varity_deploy_template", { template: "n8n", path: dir }, {
+  const ok = await run("varity_deploy_template", { template: "n8n", name: "my-n8n", path: dir }, {
+    "GET /api/deployments/my-n8n": [404, { code: "deployment_not_found" }],
     "GET /api/templates/n8n": [200, { template: TEMPLATE }],
     "POST /api/templates/n8n/deploy": [202, { id: "d2", app_name: SECRET, run_id: "run-2" }],
     "GET /api/deployments/runs/run-2": [200, { public_status: "deploying" }],
@@ -258,7 +258,8 @@ test("template deploy reads required env from .env and scrubs values from accept
   assert.equal(ok.out.success, true);
   assertNoValues(ok);
 
-  const refused = await run("varity_deploy_template", { template: "n8n", path: dir }, {
+  const refused = await run("varity_deploy_template", { template: "n8n", name: "my-n8n", path: dir }, {
+    "GET /api/deployments/my-n8n": [404, { code: "deployment_not_found" }],
     "GET /api/templates/n8n": [200, { template: TEMPLATE }],
     "POST /api/templates/n8n/deploy": [400, { code: "invalid_env", message: `rejected ${SECRET}`, action: `fix ${SECRET}` }],
   });
@@ -330,7 +331,7 @@ test("J-19, ux402 finding 12: the confirm question states the held amount from t
   }, { elicit: { action: "accept", content: { confirm: true } } });
   assert.equal(result.out.success, true);
   assert.equal(result.asked.length, 1);
-  assert.ok(result.asked[0].endsWith(RESTART), result.asked[0]);
+  assert.ok(result.asked[0].includes(RESTART), result.asked[0]);
 
   const changed = { "PATCH /api/deployments/shop/env": ACCEPTED, "GET /api/deployments/shop": [200, { deployment: { id: "shop", runtime: "dynamic", billing: { state: "active", fixed_monthly_cost_usd: 7, monthlyTotalUsdE8: "900000000" } } }] };
   const patches = async (agreed) => (await run("varity_set_env", { deployment: "shop", path: dir, keys: ["API_KEY"], confirm: true, ...agreed }, changed)).calls.filter((call) => call.method === "PATCH").length;
@@ -342,7 +343,7 @@ test("J-19, ux402 finding 12: the confirm question states the held amount from t
   })).out.message;
   assert.match(await hold({ billing: { state: "active", fixed_monthly_cost_usd: 7, billing_basis: "free_allowance" } }), /It is free on this account, so nothing is held/);
   const attached = (size_gb) => hold({ billing: { state: "active", fixed_monthly_cost_usd: 7 }, resource_profile: { attached_resources: [{ service: "postgres", size_gb }] } });
-  assert.match(await attached(10), /The app stops for a short time while it restarts\. .* The app's data in postgres is kept\./);
+  assert.match(await attached(10), /The app may be away for a short time\. .* The app's data in postgres is kept\./);
   assert.match(await attached(0), /may be away for a short time/, "no app is promised an uninterrupted settings change");
 });
 

@@ -126,7 +126,8 @@ test("a second 504 is not resent again", async () => {
   const { out, calls } = await callTool({
     "GET /api/templates/demo": [[200, { template: TEMPLATE }]],
     "POST /api/templates/demo/deploy": [UNCONFIRMED],
-  }, "varity_deploy_template", { template: "demo" });
+    "GET /api/deployments/my-demo": [[404, { code: "deployment_not_found" }]],
+  }, "varity_deploy_template", { template: "demo", name: "my-demo" });
   assert.equal(posts(calls, "POST /api/templates/demo/deploy").length, 2);
   assert.equal(out.success, false);
   assert.equal(out.error.code, "deploy_acceptance_unconfirmed");
@@ -137,9 +138,10 @@ test("each call gets its own key, never one derived from the request", async () 
     "GET /api/templates/demo": [[200, { template: TEMPLATE }]],
     "POST /api/templates/demo/deploy": [ACCEPTED],
     [RUN_ROUTE]: [[200, { public_status: "deploying" }]],
+    "GET /api/deployments/my-demo": [[404, { code: "deployment_not_found" }]],
   };
-  const first = await callTool(routes, "varity_deploy_template", { template: "demo" });
-  const second = await callTool(routes, "varity_deploy_template", { template: "demo" });
+  const first = await callTool(routes, "varity_deploy_template", { template: "demo", name: "my-demo" });
+  const second = await callTool(routes, "varity_deploy_template", { template: "demo", name: "my-demo" });
   const key = (run) => posts(run.calls, "POST /api/templates/demo/deploy")[0].init.headers["Idempotency-Key"];
   assert.notEqual(key(first), key(second));
 });
