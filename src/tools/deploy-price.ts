@@ -1,9 +1,13 @@
-import { getPublicProfilePricing, type PublicDeployment } from "../utils/public-api.js";
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { getPublicProfilePricing, VarityPublicApiError, type PublicDeployment } from "../utils/public-api.js";
+import { INFRASTRUCTURE } from "../utils/endpoints.js";
 import { monthlyMaximum, usd } from "../utils/money.js";
-import type { AskedPrice } from "../utils/ask-user.js";
+import { askBeforePaying, noPrice, type AskedPrice } from "../utils/ask-user.js";
+import { errorResponse } from "../utils/responses.js";
 
 /**
- * What a deploy or a restart costs and holds, in plain words. Every amount is
+ * What a deploy or a restart costs and holds, in plain words, and the question
+ * before a live app is replaced at that price. Every amount is
  * read from the served price of the call; the one written here is the minimum
  * of a deleted app (billing-meter `STOP_MINIMUM_USD_E8`), which no route serves.
  * Usage itself is not rounded up. The hold rules
@@ -196,4 +200,75 @@ export function restartHold(billing: Billing, monthly = nextMonthly(billing)): s
     `The new run normally shares that hold, so ${now !== null && monthly && monthly > now ? `only the ${usd(monthly - now)} difference` : "nothing more"} is held; in the last two hours of a month (UTC) it can hold ` +
     `${monthly ? `another ${usd(monthly)}` : "one more month's maximum"} until that month is billed. ${RELEASED}`
   );
+}
+
+/**
+ * mcp#111: a deploy to an already-live app name replaces that app, so ask
+ * before any create or upload. It states the app's price and the highest one it
+ * can become; `confirm_replace: true` must carry the first where the client has
+ * no dialog (0 for a free app). Without both prices nothing is asked or sent.
+ */
+export async function replaceConsent(server: McpServer, appName: string, app: PublicDeployment, consent: Consent) {
+  const addedGb = consent.volumeGb === undefined ? 0 : consent.volumeGb - (app.resource_profile?.persistent_storage_gb ?? 0);
+  const [now, next] = [servedMonthly(app.billing), nextMonthly(app.billing, addedGb)];
+  if (now === null || next === null) {
+    return noPrice("app", "varity_deploy", ` If the price is still not there, update ${appName} in the Varity dashboard (${INFRASTRUCTURE.DASHBOARD}), or pass a different app_name to deploy a separate app.`);
+  }
+  let largest: Awaited<ReturnType<typeof readLargestPlan>>;
+  try {
+    largest = await readLargestPlan(app, addedGb);
+  } catch (err) {
+    return priceRefusal(err);
+  }
+  const price =
+    `${now === 0 ? "It is free on this account now." : `It costs ${monthlyMaximum(now)} now.`}` +
+    `${next === now ? "" : ` The new version costs up to ${usd(next)}/month on the same plan.`}` +
+    `${largest.monthly_max_usd > next ? ` If the new code needs a larger plan, it costs up to ${usd(largest.monthly_max_usd)}/month at most (${largest.name}), and Varity holds that plan's price instead.` : ""}` +
+    " If the new code uses a database that the app does not have yet, its storage is added to the price.";
+  const refusal = await timed(consent, () => askBeforePaying(server, {
+    tool: "varity_deploy", argument: "confirm_replace", confirm: consent.confirmReplace, yes: "Yes, replace the live app",
+    question:
+      `An app named ${appName} is already live at ${app.public_url ?? app.url ?? "its current address"}. ` +
+      `Deploying replaces its current code and starts a new run. ${price} ` +
+      `${[replaceStop(app), restartHold(app.billing, next)].filter(Boolean).join(" ")} Replace it?`,
+    prices: [{ amount: next, agreed: consent.agreedLargestUsd, argument: "agreed_monthly_max_usd" }],
+    nothing: "nothing was sent and the live app was not changed",
+    otherwise: " Or pass a different app_name to deploy a separate app.",
+    data: { app_name: appName, live: true, price: { monthly_max_usd: next, largest_plan_monthly_max_usd: largest.monthly_max_usd, largest_plan: largest.name } },
+  }));
+  if (!refusal) consent.replaceAgreed = true;
+  return refusal;
+}
+
+/** The refusal of a price read: the gateway's own for a refused request, else that no price was served. */
+export function priceRefusal(err: unknown) {
+  const refused = err instanceof VarityPublicApiError && err.status !== undefined && err.status < 500 ? err : null;
+  if (!refused) return noPrice("deploy", "varity_deploy");
+  return errorResponse(refused.code, `${refused.message} Nothing was deployed or charged.`, refused.action ?? "Check the request and retry.");
+}
+
+/** Runs a question and keeps how long the user took to answer it. */
+export async function timed<T>(consent: Consent, ask: () => Promise<T>): Promise<T> {
+  const askedAt = Date.now();
+  try {
+    return await ask();
+  } finally {
+    consent.answerMs += Date.now() - askedAt;
+  }
+}
+
+/** The user's answers a deploy call carries, and what its price depends on. */
+export interface Consent {
+  confirm?: boolean;
+  confirmReplace?: boolean;
+  agreedLargestUsd?: number;
+  agreedSmallestUsd?: number;
+  image: boolean;
+  volumeGb?: number;
+  /** Set once the user agreed to this call's price: it is asked once per call. */
+  price?: DeployPrice;
+  /** Set once the user agreed to replace the live app: also asked once per call. */
+  replaceAgreed?: boolean;
+  /** How long the user took to answer. The deadlines of a folder deploy do not count it. */
+  answerMs: number;
 }

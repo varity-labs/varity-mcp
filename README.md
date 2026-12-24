@@ -141,6 +141,7 @@ The URL comes from `varity_deploy_status` and the monthly maximum from `varity_c
 | `varity_deploy_status` | Check the status of a deployment: the current step and time so far while it deploys, how long it took once live, and the last lines of the build error when a build failed |
 | `varity_deploy_logs` | Read runtime logs |
 | `varity_delete_deployment` | Request deletion; poll `varity_deploy_status` until it is deleted and billing is stopped. If Varity saved a private copy of a folder for this app, that copy is deleted too. |
+| `varity_show_deployment` | Show a deployment as a card with its monthly price, status steps and live URL. Only on the hosted toolset that the Varity gateway serves; this stdio package does not register it |
 | `varity_set_env` | Set an app's settings (such as API keys) from the project's own `.env` file: you name the settings, the values are read on your computer and never pass through chat. Your app restarts and may be unreachable for a short time; the tool first says so, states what Varity holds from your balance for the app, when it is released and any new price, and asks you |
 | `varity_domain_add` | Point your own domain at an app and get the exact DNS record to add at your registrar |
 | `varity_domain_verify` | Check whether that DNS record is in place and the domain is live |

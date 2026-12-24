@@ -5,14 +5,14 @@
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { tempDir } from "./helpers/tmp.mjs";
 
 process.env["VARITY_GATEWAY_URL"] = "https://gw.test";
 process.env["VARITY_DEPLOY_KEY"] = "api-key";
 // An empty HOME, so the host's own ~/.varitykit/config.json never supplies a key.
-process.env["HOME"] = mkdtempSync(join(tmpdir(), "varity-journey-home-"));
+process.env["HOME"] = tempDir("varity-journey-home-");
 delete process.env["VARITY_API_KEY"];
 
 const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
@@ -236,9 +236,7 @@ test("a rejected key says 'deploy key' and where to create one", async () => {
 test("varity_login with no key and sign-in not reachable names the Deploy keys tab as the developer option", async () => {
   // A child process with an empty HOME, so the host's own varitykit login cannot answer first.
   const { execFileSync } = await import("node:child_process");
-  const { mkdtempSync } = await import("node:fs");
-  const { tmpdir } = await import("node:os");
-  const home = mkdtempSync(join(tmpdir(), "varity-login-"));
+  const home = tempDir("varity-login-");
   const script = `
     const { registerLoginTool } = await import(${JSON.stringify(new URL("../dist/tools/login.js", import.meta.url).href)});
     let handler; registerLoginTool({ registerTool: (_n, _c, fn) => { handler = fn; } });
@@ -397,7 +395,7 @@ test("J-3: the no-key, wrong-key and not-authenticated remedies are one text nam
     try { await api.publicApiGet("/api/deployments"); } catch (err) { notAuthenticated = err.action; }
     process.stdout.write(JSON.stringify({ noKey, notAuthenticated }));`;
   const fresh = JSON.parse(execFileSync(process.execPath, ["--input-type=module", "-e", script], {
-    env: { PATH: process.env.PATH, HOME: mkdtempSync(join(tmpdir(), "varity-nokey-")), VARITY_GATEWAY_URL: "https://gw.test" },
+    env: { PATH: process.env.PATH, HOME: tempDir("varity-nokey-"), VARITY_GATEWAY_URL: "https://gw.test" },
   }).toString());
   const wrongKey = (await call({
     "/api/deployments": [401, { code: "invalid_api_key", message: "The API key is invalid or revoked." }],

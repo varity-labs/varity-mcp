@@ -309,10 +309,8 @@ export interface PublicDeployment {
   /** `registry_durable`, `durable_only` (never went live) or `registry_legacy` (public-deployment-view.ts). */
   membership?: string;
   deleted_at?: string | null;
-  /** What the active release serves: a repository URL for a repository deploy. */
-  source?: { type?: string; repository_url?: string } | null;
-  /** Null when unknown. An attached service with a disk (`size_gb` above 0) is a database that keeps data. */
-  resource_profile?: { persistent_storage_gb?: number | null; attached_resources?: Array<{ service?: string; size_gb?: number }> } | null;
+  source?: { type?: string; repository_url?: string } | null; // what the active release serves: a repository URL for a repository deploy
+  resource_profile?: { persistent_storage_gb?: number | null; attached_resources?: Array<{ service?: string; size_gb?: number }> } | null; // null when unknown; `size_gb` above 0 is a database that keeps data
 }
 
 export interface PublicLogLine {

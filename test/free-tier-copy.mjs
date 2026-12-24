@@ -5,14 +5,12 @@
  * no link or purchase step).
  */
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { test } from "node:test";
+import { tempDir } from "./helpers/tmp.mjs";
 
 process.env.VARITY_GATEWAY_URL = "https://gw.test";
 process.env.VARITY_DEPLOY_KEY = "api-key";
-process.env.HOME = mkdtempSync(join(tmpdir(), "varity-free-"));
+process.env.HOME = tempDir("varity-free-");
 delete process.env.VARITY_API_KEY;
 
 const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
