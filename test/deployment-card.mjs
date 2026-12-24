@@ -296,3 +296,29 @@ test("status and card reconcile a deploying row with the terminal run", async ()
     await client.close();
   }
 });
+
+test("a successful old run without an active release revokes the earlier URL before probing or rendering", async () => {
+  const prior = { state: "live", checked_at: new Date().toISOString(), expires_at: new Date(Date.now() + 60000).toISOString() };
+  const original = globalThis.fetch;
+  const client = await connect();
+  const probes = [];
+  try {
+    globalThis.fetch = async (target) => {
+      if (String(target).includes("reused.varity.app")) probes.push(target);
+      return { ok: true, status: 200, json: async () => String(target).includes("/runs/")
+        ? { public_status: "live", active_release_id: null, url: null }
+        : { deployment: { id: "shop", status: "live", url: "https://reused.varity.app", run_id: "r1", serving_status: prior } } };
+    };
+    for (const name of ["varity_deploy_status", "varity_show_deployment"]) {
+      const response = await client.callTool({ name, arguments: { deployment_id: "shop" } });
+      const row = response.structuredContent ?? JSON.parse(response.content[0].text).data.deployment;
+      assert.equal(row.url ?? null, null);
+      assert.equal(row.serving_status.state, "unverified");
+      assert.doesNotMatch(response.content[0].text, /reused\.varity\.app/);
+    }
+    assert.deepEqual(probes, []);
+  } finally {
+    globalThis.fetch = original;
+    await client.close();
+  }
+});

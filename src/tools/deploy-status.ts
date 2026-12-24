@@ -257,7 +257,7 @@ export async function readRun(runId: string | null): Promise<RunView> {
     const progress = record(run.progress);
     return {
       status: text(run.public_status),
-      active_release_id: text(run.active_release_id),
+      active_release_id: run.active_release_id === null ? null : text(run.active_release_id) ?? undefined,
       url: text(run.url) ?? text(run.public_url),
       ...(run.serving_status !== undefined ? { serving_status: servingStatus(run) } : {}),
       outcome: run.outcome ?? null,
@@ -290,6 +290,11 @@ export function applyRun(deployment: DeploymentRecord, run: RunView): void {
     deployment.outcome = run.outcome;
   }
   if (run.serving_status) deployment.serving_status = run.serving_status;
+  // A retired create still reports success. Missing legacy fields prove nothing.
+  if (run.active_release_id === null && !run.url) {
+    delete deployment.url;
+    deployment.serving_status = servingStatus({});
+  }
   deployment.serving_status = servingStatus(deployment);
 }
 
