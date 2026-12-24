@@ -64,13 +64,13 @@ export const DEPLOYMENT_CARD_HTML = `<!doctype html>
   }
   function text(id, value) { document.getElementById(id).textContent = value; }
   var DEPLOYED = { running: 1, live: 1, active: 1, deployed: 1 };
-  var FAILED = { failed: 1, error: 1, deleted: 1 };
+  var FAILED = { failed: 1, error: 1 };
   var revision = 0, expiry;
   function showServing() {
     clearTimeout(expiry);
     var proof = current.serving_status;
     if (current.status === "deleted" || current.status === "deleting") {
-      text("serving", current.status);
+      text("serving", current.status === "deleted" ? "Delete operation succeeded. Access unverified" : "Deleting");
       return;
     }
     var now = Date.now();
@@ -95,7 +95,8 @@ export const DEPLOYMENT_CARD_HTML = `<!doctype html>
     text("name", card.app_name || card.id || "Deployment");
     text("price", card.monthly_price_usd ? "$" + card.monthly_price_usd + " per month" + (card.billing_model ? " (" + card.billing_model.replace(/_/g, " ") + ")" : "") : "Monthly price not served yet");
     var status = String(card.status || "accepted").toLowerCase();
-    var reached = DEPLOYED[status] ? 3 : (FAILED[status] ? 0 : (status === "accepted" || status === "queued" ? 1 : 2));
+    var retiring = status === "deleting" || status === "deleted";
+    var reached = retiring ? 0 : DEPLOYED[status] ? 3 : (FAILED[status] ? 0 : (status === "accepted" || status === "queued" ? 1 : 2));
     var items = document.querySelectorAll("#steps li");
     for (var i = 0; i < items.length; i++) {
       items[i].className = FAILED[status] ? (i === 0 ? "done" : "failed") : (i < reached ? "done" : "");

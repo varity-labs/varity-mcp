@@ -89,6 +89,7 @@ function urlRetired(deployment: DeploymentRecord): boolean {
 
 /** The status and where it serves. */
 export function servingState(deployment: DeploymentRecord): string {
+  if (deployment.status === "deleted") return "Delete operation succeeded. Access unverified";
   if (urlRetired(deployment)) return deployment.status;
   const stage = ["live", "running", "active", "deployed"].includes(deployment.status) ? "" : deployment.status + ". Serving: ";
   return `${stage}${servingLabel(deployment.serving_status)}${deployment.url ? ` at ${deployment.url}` : ` (${URL_PENDING})`}`;

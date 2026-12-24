@@ -379,7 +379,7 @@ test("delete warns the URL may serve cached content briefly", async () => {
   }, "varity_delete_deployment", { deployment: "app-1" });
   assert.match(accepted.out.message, /URL may serve cached content briefly/);
   const deleted = await call({ "/api/deployments/app-2": [200, { deleted: true }] }, "varity_delete_deployment", { deployment: "app-2" });
-  assert.match(deleted.out.message, /URL may serve cached content briefly/);
+  assert.match(deleted.out.message, /Delete operation succeeded.*[Aa]ccess unverified.*URL may serve cached content briefly/);
 });
 
 // ── 8. Journey 2.3.26 fix rows (evidence phase3/journey-2.3.26) ─────────────
@@ -632,8 +632,8 @@ test("J-11: a deleted deployment never points at its retired URL", async () => {
     [`/api/deployments/${id}`]: [200, { deployment: row }],
     "/api/deployments/runs/run-del": [200, { public_status: "deleted" }],
   }, "varity_deploy_status", { deployment_id: id });
-  assert.equal(single.out.message, `Deployment ${id}: deleted`);
+  assert.equal(single.out.message, `Deployment ${id}: Delete operation succeeded. Access unverified`);
   const list = await call({ "/api/deployments": [200, { deployments: [row] }] }, "varity_deploy_status");
-  assert.match(list.out.message, /Most recent: gone-app \(deleted\)$/);
+  assert.match(list.out.message, /Most recent: gone-app \(Delete operation succeeded\. Access unverified\)$/);
   assert.doesNotMatch(`${single.out.message} ${list.out.message}`, /gone-app\.varity\.app/);
 });

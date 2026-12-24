@@ -123,12 +123,12 @@ export async function deleteAccepted(
   // Live: the URL kept serving for up to ~40 s after status deleted (E1 journey 3).
   const cached = hadUrl ? " The URL may serve cached content briefly after deletion." : "";
   const message = deleted
-      ? `"${deployment}" is deleted.${cached}`
+      ? `Delete operation succeeded for "${deployment}". Access unverified.${cached}`
       : acceptance.run_id
         ? `Delete accepted for "${deployment}" (run ${acceptance.run_id}, status ${acceptance.public_status ?? "unobserved"}). Poll varity_deploy_status with "${deployment}" until status is deleted and billing.state is stopped; billing stop is not proven before then.${cached}`
         : `The delete request for "${deployment}" returned no run. Deletion and billing stop are not proven; check varity_deploy_status before retrying.`;
   return successResponse(
-    { deployment, ...acceptance, deleted, ...(sourceCopy ? { source_copy: sourceCopy } : {}) },
+    { deployment, ...acceptance, deleted, access_verified_ended: false, ...(sourceCopy ? { source_copy: sourceCopy } : {}) },
     sourceCopy ? `${message} ${copySentence(sourceCopy, "accepted", appName)}` : message
   );
 }

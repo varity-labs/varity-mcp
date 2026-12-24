@@ -54,7 +54,7 @@ test("J-13: deleting and deleted never say 'URL not assigned yet'", async () => 
       assert.equal(record.url, undefined);
       assert.ok(!record.http_probe || record.http_probe.outcome === "not_applicable");
       assert.doesNotMatch(out.message, /URL not assigned yet/, `${status}: ${out.message}`);
-      assert.match(out.message, new RegExp(status));
+      assert.match(out.message, status === "deleted" ? /Delete operation succeeded.*Access unverified/ : /deleting/);
     }
   }
 });
