@@ -341,3 +341,12 @@ test("failed refresh revokes serving evidence and link while allowing retry", as
     assert.equal(frame.element("refresh").disabled, false);
   }
 });
+
+test("failed and legacy run reads make no assertion about release presence", async () => {
+  const { applyRun } = await import("../dist/tools/deploy-status.js");
+  for (const status of [null, "live"]) {
+    const deployment = { status: "live" };
+    applyRun(deployment, { status, outcome: null });
+    assert.equal("no_active_release" in deployment, false);
+  }
+});

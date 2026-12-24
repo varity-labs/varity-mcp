@@ -292,8 +292,8 @@ export function applyRun(deployment: DeploymentRecord, run: RunView): void {
   }
   if (run.serving_status) deployment.serving_status = run.serving_status;
   // A retired create still reports success. Missing legacy fields prove nothing.
-  deployment.no_active_release = run.active_release_id === null && !run.url;
-  if (deployment.no_active_release) {
+  if (run.active_release_id === null && !run.url) {
+    deployment.no_active_release = true;
     delete deployment.url;
     deployment.serving_status = servingStatus({});
   }
