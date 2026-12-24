@@ -18,3 +18,5 @@ export const AGREED = { confirm: true, agreed_monthly_max_usd: 7, agreed_smalles
 export const withAgreement = (name, args = {}) =>
   name === "varity_deploy" ? { ...AGREED, ...args }
     : ["varity_deploy_template", "varity_deploy_agent"].includes(name) ? { confirm: true, agreed_monthly_max_usd: 14, ...args } : args;
+/** A running app as a restart reads it: its price and billing state are served. */
+export const runningApp = (runtime) => [200, { deployment: { id: "d1", status: "live", runtime, resource_profile: { attached_resources: [] }, billing: { state: "active", fixed_monthly_cost_usd: 7 } } }];

@@ -68,7 +68,7 @@ test("machine create shows the quoted hourly price with two decimals", async () 
     "POST /api/pricing/machine-quote": [200, { quote_token: "aq1.token-abcdefgh", hourly_usd: 0.05, authorization_usd: 5 }],
     "POST /api/machines": [202, { machine_id: "m-1", operation: {} }],
   }, "varity_machines_create", {
-    name: "vm", profile_id: "mp-0123456789abcdef01234567", os_image: "os-ubuntu-24-04-0123456789ab", ssh_public_key: "ssh-ed25519 AAAA", confirm: true, agreed_hourly_usd: 0.05,
+    name: "vm", profile_id: "mp-0123456789abcdef01234567", os_image: "os-ubuntu-24-04-0123456789ab", ssh_public_key: "ssh-ed25519 AAAA", confirm: true, agreed_hourly_usd: 0.05, agreed_hold_usd: 5,
   });
   assert.match(out.message, /\$0\.05\/hour \(USD\)/);
 });

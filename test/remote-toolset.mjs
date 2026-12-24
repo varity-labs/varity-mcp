@@ -301,7 +301,7 @@ test("(5) with the billing list unreadable or the code unlisted, remote 402/503 
 test("402 hosted: nothing paid is sent before the user agreed to the exact served price, with or without a dialog", async () => {
   const PRICE = { monthly_max_usd: 7.31, quote_scope: "account", preset: { id: "starter", name: "Starter" } };
   const LARGEST = { monthly_max_usd: 56.42, preset: { id: "pro", name: "Pro" } };
-  const live = (monthly) => ({ deployment: { id: "d1", app_name: "acme-app", status: "live", runtime: "dynamic", billing: { fixed_monthly_cost_usd: monthly, monthlyTotalUsdE8: "1900000000" }, resource_profile: { attached_resources: [] } } });
+  const live = (monthly) => ({ deployment: { id: "d1", app_name: "acme-app", status: "live", runtime: "dynamic", billing: { state: "active", fixed_monthly_cost_usd: monthly, monthlyTotalUsdE8: "1900000000" }, resource_profile: { attached_resources: [] } } });
   const REPO = { repo_url: "https://github.com/acme/app", app_name: "acme-app" };
   const pricing = (url) => ({ body: url.includes("preset=pro") ? LARGEST : PRICE });
   const none = { status: 404, body: { code: "deployment_not_found", message: "none" } };
@@ -309,7 +309,7 @@ test("402 hosted: nothing paid is sent before the user agreed to the exact serve
   // tool, arguments, app read, template read, the exact agreement, a wrong one, and the reads that serve no price
   const cases = [
     ["varity_deploy", REPO, none, null, { confirm: true, agreed_monthly_max_usd: 56.42, agreed_smallest_plan_usd: 7.31 }, { confirm: true, agreed_monthly_max_usd: 56.42 }, { pricing: { status: 503, body: { code: "x" } } }],
-    ["varity_deploy", REPO, { body: live(14) }, null, { confirm_replace: true, agreed_monthly_max_usd: 19 }, { confirm: true, confirm_replace: true, agreed_monthly_max_usd: 14 }, { app: { body: live(null) } }],
+    ["varity_deploy", REPO, { body: live(14) }, null, { confirm_replace: true, agreed_monthly_max_usd: 19, agreed_largest_plan_usd: 56.42 }, { confirm: true, confirm_replace: true, agreed_monthly_max_usd: 14 }, { app: { body: live(null) } }],
     ["varity_deploy_template", { template: "demo" }, none, template(23.19), { confirm: true, agreed_monthly_max_usd: 23.19 }, { confirm: true, agreed_monthly_max_usd: 23 }, { template: template(null) }],
     ["varity_redeploy", { name: "acme-app" }, { body: live(14) }, null, { confirm: true, agreed_monthly_max_usd: 19 }, { confirm: true }, null],
   ];

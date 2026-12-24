@@ -208,53 +208,55 @@ or release state.
   504, is returned unchanged.
 - No tool creates something paid without consent. `askBeforePaying`
   (`src/utils/ask-user.ts`) is the one gate of `varity_deploy`,
-  `varity_deploy_template`, `varity_deploy_agent` and
-  `varity_machines_create`, before the first create or upload request. A client
-  with form elicitation always asks the user the served price, when billing
-  starts and what is held, also with `confirm: true`. The user has 240 s, which
-  the deadlines of a folder deploy do not count. A
-  call that the client ends withdraws the question, and `sendRequest` refuses
-  its paid requests (`paid`), so a late yes sends nothing; a request already sent
-  is not recalled. `withProgress` (`src/utils/progress.ts`) sends progress every
-  10 s to a client that gave a progress token. An unanswered question sends
-  nothing and answers `QUESTION_NOT_ANSWERED`, which names the way on. Any other client gets
-  `confirmation_required` with that text and sends nothing until `confirm: true`
-  comes together with every agreed price of that answer (`agreed_monthly_max_usd`,
-  `agreed_hourly_usd`, and for `varity_deploy` the smallest plan's
-  `agreed_smallest_plan_usd`), each exactly the price now; anything else
-  is asked again. Without a served price nothing is sent.
+  `varity_deploy_template`, `varity_deploy_agent` and `varity_machines_create`,
+  before the first create or upload request. A client with form elicitation
+  always asks the user the served price, when billing starts and what is held,
+  also with `confirm: true`. The user has 240 s, which the deadlines of a folder
+  deploy do not count. A call that the client ends withdraws the question, and
+  `sendRequest` refuses its paid requests (`paid`), so a late yes sends nothing;
+  a request already sent is not recalled. `withProgress` sends progress every 10
+  s to a client that gave a progress token. An unanswered question sends nothing
+  (`QUESTION_NOT_ANSWERED`). Any other client gets `confirmation_required` with
+  that text and sends nothing until `confirm: true` comes together with every
+  agreed price of that answer (`agreed_monthly_max_usd`,
+  `agreed_smallest_plan_usd`; for a machine `agreed_hourly_usd` and
+  `agreed_hold_usd`), each exactly the price now; anything else is asked again.
+  Without a served price nothing is sent. The server cannot see whether a person
+  or the assistant itself answered: only the tool texts say to ask the person.
 - The price comes from the API each time. A new app reads `GET /api/pricing`
   (`src/tools/deploy-price.ts`: smallest and largest plan with the asked
-  storage, and the account's static-site price for code); it is asked once per
-  call, and the accepted answer returns it as `price`. `confirm_replace: true`
-  agrees only to replace a live app; it needs that app's price as
-  `agreed_monthly_max_usd` (0 when it is free on the account), and the question
-  also names the largest plan's price, which new code can need. When either is
-  not served the answer is `PRICE_UNAVAILABLE`. An app that never went live
-  (`durable_only`) is asked about as a new app after a failed first deploy;
-  during one the answer is `DEPLOY_IN_PROGRESS`. A template uses its catalog
-  `pricing.monthlyUsd`, and one question covers it and the `.env` names. A
-  machine uses its own quote: `authorization_usd` is both the hold and the
+  storage, and the account's static-site price for code); the accepted answer
+  returns it as `price`. `confirm_replace: true` agrees only to replace a live
+  app, by a deploy or a template; it needs the new version's price as
+  `agreed_monthly_max_usd` (0 when free) and, for code, that of a larger plan it
+  can need (`agreed_largest_plan_usd`). A price that rose asks again, one that
+  fell does not. An unserved one answers `PRICE_UNAVAILABLE`. An app that never
+  went live (`durable_only`) is asked about as a new app after a failed first
+  deploy; during one the answer is `DEPLOY_IN_PROGRESS`. A template uses its
+  catalog `pricing.monthlyUsd`, and one question covers it and the `.env` names.
+  A machine uses its own quote: `authorization_usd` is both the hold and the
   minimum charge once it has started, and only a delete ends billing. The
   gateway locks an app's price again at each start, so `varity_set_env` and
-  `varity_redeploy` read the app first and ask when the price after the restart
-  is not what it pays now (`restartPrice`); `confirm: true` then needs the new
-  price. The $0.01 minimum of a deleted paid app is the one amount written in the
-  code (billing-meter `STOP_MINIMUM_USD_E8`; no route serves it).
+  `varity_redeploy` read the app first (`restartTerms`): when the app, its price
+  or its billing state is not read, nothing is sent (`APP_NOT_READ`), and a new
+  price or a stopped billing is asked about with its price. The
+  $0.01 minimum of a deleted paid app is the one amount written in the code (no
+  route serves it).
 - A restart that stops the app says so before the user confirms (`restartStop`,
-  from the served `resource_profile.attached_resources`): an app with an attached
-  database stops for a short time and keeps its data; a settings change, or an
-  app that was not read, gets the careful sentence. For a replacement (`replaceStop`) the platform refuses a version that leaves out the
-  stored data (409 `persistent_data_would_be_lost`); Redis stores nothing, so the
-  question says that the new version runs without it. `varity_set_env` always
-  asks; `varity_redeploy` asks only for such a sentence or a new price.
-- `varity_deploy` refuses to replace a live app name without consent: the
-  `replaceConsent` gate (after the local caps, before the first request, on the
-  repo/image path and every folder path) asks through `askBeforePaying`, once per
-  call. It reads the app under the gateway's own name; only a served 404
-  `deployment_not_found` is a first deploy that creates, never a bare
-  `not_found`. Any other unread answer deploys and charges nothing; a 429/503
-  keeps its code and wait. Binding table: `test/deploy-replace-consent.mjs`.
+  from the served `resource_profile.attached_resources`): an app with an
+  attached database stops for a short time and keeps its data; a settings change
+  gets the careful sentence. For a replacement (`replaceStop`) the platform
+  refuses a version that leaves out the stored data (409
+  `persistent_data_would_be_lost`); Redis stores nothing, so the question says
+  that the new version runs without it. `varity_set_env` always asks;
+  `varity_redeploy` only for such a sentence, a new price or stopped billing.
+- No deploy or template replaces a live app name without consent: the
+  `replaceConsent` gate (after the local caps, before the first request) asks
+  through `askBeforePaying`, once per call. It reads the app under the gateway's
+  own name; only a served 404 `deployment_not_found` is a first deploy that
+  creates, never a bare `not_found`. Any other unread answer deploys and charges
+  nothing; a 429/503 keeps its code and wait. Binding table:
+  `test/deploy-replace-consent.mjs`.
 - Deployment-family success means command acceptance. Tools project only a
   valid durable run reference and an explicitly reported public URL; they never
   manufacture deployment IDs, terminal status, or liveness.

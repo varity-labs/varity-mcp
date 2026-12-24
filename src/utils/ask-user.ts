@@ -80,7 +80,11 @@ export const agreedMonthlyInput = z
 export const agreedPlanInputs = {
   agreed_monthly_max_usd: agreedMonthlyInput.describe(
     "The monthly maximum in USD the user agreed to, copied from this tool's confirmation_required answer: the largest plan's for a new app, the app's own for a replacement (0 when it is free). " +
-    "confirm: true and confirm_replace: true need it, and it must be the exact price now: any other price is asked about again."
+    "confirm: true needs it, and it must be the exact price now: any other price is asked about again. confirm_replace: true needs it too; a higher price now is asked about again."
+  ),
+  agreed_largest_plan_usd: agreedMonthlyInput.describe(
+    "Only for a replacement whose confirmation_required answer gives it: the largest plan's monthly maximum in USD the user agreed to, copied from that answer. " +
+    "confirm_replace: true then needs it; a higher price now is asked about again."
   ),
   agreed_smallest_plan_usd: agreedMonthlyInput.describe(
     "For a new app: the smallest plan's monthly maximum in USD the user agreed to, copied from this tool's confirmation_required answer; it is also the amount held at the start. " +
@@ -88,25 +92,41 @@ export const agreedPlanInputs = {
   ),
 };
 
-/** The price a restart moves an app to: `varity_redeploy` and `varity_set_env` need it only when that is not what it pays now. */
+/** `varity_deploy` and the template tools take the same answer to the replacement question. */
+export const confirmReplaceInput = z
+  .boolean()
+  .optional()
+  .describe(
+    "Set to true only after the user agrees to replace the app that already uses this name: " +
+    "deploying to a live app name starts a new run on it. It does not agree to the price of a new app. " +
+    "It counts only in a client without its own dialog and only together with the agreed price arguments " +
+    "that the confirmation_required answer gives (0 for a free app); otherwise nothing is sent. A client that has a dialog still asks the user."
+  );
+
+/** The price a restart moves an app to: `varity_redeploy` and `varity_set_env` need it only when that is not what it pays now, or when its billing had stopped. */
 export const agreedRestartInput = agreedMonthlyInput.describe(
-  "Only when this tool's confirmation_required answer gives it: the app's new monthly maximum in USD the user agreed to. confirm: true then needs it, exactly as given."
+  "Only when this tool's confirmation_required answer gives it: the app's monthly maximum in USD after the restart the user agreed to. confirm: true then needs it, exactly as given."
 );
 
 /** A price a paid create or replacement is about to accept, and the argument that carries the one the user agreed to. */
 export interface AskedPrice {
   amount: number;
   agreed: number | undefined;
-  argument: "agreed_monthly_max_usd" | "agreed_smallest_plan_usd" | "agreed_hourly_usd";
+  argument: "agreed_monthly_max_usd" | "agreed_smallest_plan_usd" | "agreed_largest_plan_usd" | "agreed_hourly_usd" | "agreed_hold_usd";
+  /** A replacement: a price that fell since the question is still agreed to. Any other price must be exact. */
+  orLess?: true;
 }
+
+const isAgreed = ({ amount, agreed, orLess }: AskedPrice) => amount === agreed || (orLess === true && agreed !== undefined && amount < agreed);
 
 /**
  * The one consent step of every tool that creates something paid or replaces a
  * live app. Null when the user agreed; else the response to return, and nothing
  * was sent. A client with a dialog is always asked there. Where no dialog
  * exists, `confirm: true` replaces the question only together with every agreed
- * price an earlier answer returned, each exactly the price now: alone, or with
- * a guessed amount, it is a first call that nobody has seen a price for.
+ * price an earlier answer returned, each still the price now (`isAgreed`): alone,
+ * it is a first call that nobody has seen a price for. Whether a person or the
+ * assistant itself copied the prices back cannot be seen here.
  */
 export async function askBeforePaying(
   server: McpServer,
@@ -116,7 +136,7 @@ export async function askBeforePaying(
     argument?: "confirm" | "confirm_replace"; nothing?: string; otherwise?: string; refusal?: string;
   }
 ) {
-  const other = prices.find(({ amount, agreed }) => agreed !== undefined && amount !== agreed);
+  const other = prices.find((price) => price.agreed !== undefined && !isAgreed(price));
   const stated = `${other ? `The price is now ${usdExact(other.amount)}, not the agreed ${usdExact(other.agreed!)}. ` : ""}${question}`;
   const answer = await askUser(server, stated, yes);
   if (answer === "yes") return null;
@@ -124,7 +144,7 @@ export async function askBeforePaying(
     return errorResponse(refusal, `The user did not confirm, so ${nothing}.`, "Ask the user before trying again.");
   }
   if (answer === "unanswered") return notAnswered(stated, nothing);
-  if (confirm === true && prices.every(({ amount, agreed }) => amount === agreed)) return null;
+  if (confirm === true && prices.every(isAgreed)) return null;
   const again = [...prices.map(({ argument: name, amount }) => `${name}: ${amount}`), `${argument}: true`];
   return successResponse(
     { confirmation_required: true, sent: false, ...data },

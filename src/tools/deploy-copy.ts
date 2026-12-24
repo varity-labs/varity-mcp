@@ -75,7 +75,7 @@ export function deployDescription(local: boolean): string {
     "the latest commit (varity_redeploy does not pick up new commits). " +
     `${ASKS_FIRST} ` +
     "When that app name is already live, the tool asks in the same way before it replaces the app, and sends nothing until the user agrees; " +
-    "a client without its own dialog then calls again with confirm_replace: true and the agreed price that answer gives. " +
+    "a client without its own dialog then calls again with confirm_replace: true and the agreed prices that answer gives. " +
     (local ? "For a folder, call varity_deploy again with the same path and app_name: it sends the folder again and updates that app in place, with the same question for a live app. " : "") +
     "To stop a deployment and its billing, use varity_delete_deployment."
   );

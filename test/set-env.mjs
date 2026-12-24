@@ -44,7 +44,7 @@ function project(files) {
  */
 async function run(name, args, routes, { roots = [WORKSPACE], elicit } = {}) {
   // set_env reads the app first (J-19); a running app unless the test says otherwise.
-  routes = { "GET /api/deployments/shop": [200, { deployment: { id: "shop", runtime: "dynamic", status: "live", billing: { fixed_monthly_cost_usd: 7, billing_basis: "paid" } } }], ...routes };
+  routes = { "GET /api/deployments/shop": [200, { deployment: { id: "shop", runtime: "dynamic", status: "live", billing: { state: "active", fixed_monthly_cost_usd: 7, billing_basis: "paid" } } }], ...routes };
   const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();
   await createVarityServer().connect(serverSide);
   const capabilities = { ...(roots ? { roots: {} } : {}), ...(elicit ? { elicitation: {} } : {}) };
@@ -121,7 +121,7 @@ test("a 5xx env_update_failed may have arrived: status read, never resent, value
   const dir = project({ ".env": ENV_TEXT });
   const result = await run("varity_set_env", { deployment: "shop", path: dir, keys: ["API_KEY"] }, {
     "PATCH /api/deployments/shop/env": [502, { code: "env_update_failed", message: `rejected ${SECRET}`, action: "retry later" }],
-    "GET /api/deployments/shop": [200, { deployment: { id: "shop", status: "live" } }],
+    "GET /api/deployments/shop": [200, { deployment: { id: "shop", status: "live", billing: { state: "active", fixed_monthly_cost_usd: 7 } } }],
   });
   assert.equal(result.out.error.code, "ENV_UPDATE_UNCONFIRMED");
   assert.equal(result.calls.filter((call) => call.method === "PATCH").length, 1);
@@ -143,7 +143,7 @@ test("a timeout is never resent: the tool reads the status instead", async () =>
   const dir = project({ ".env": ENV_TEXT });
   const result = await run("varity_set_env", { deployment: "shop", path: dir, keys: ["API_KEY"] }, {
     "PATCH /api/deployments/shop/env": "timeout",
-    "GET /api/deployments/shop": [200, { deployment: { id: "shop", status: "redeploying" } }],
+    "GET /api/deployments/shop": [200, { deployment: { id: "shop", status: "redeploying", billing: { state: "active", fixed_monthly_cost_usd: 7 } } }],
   });
   assert.equal(result.out.error.code, "ENV_UPDATE_UNCONFIRMED");
   assert.equal(result.calls.filter((call) => call.method === "PATCH").length, 1);
@@ -332,7 +332,7 @@ test("J-19, ux402 finding 12: the confirm question states the held amount from t
   assert.equal(result.asked.length, 1);
   assert.ok(result.asked[0].endsWith(RESTART), result.asked[0]);
 
-  const changed = { "PATCH /api/deployments/shop/env": ACCEPTED, "GET /api/deployments/shop": [200, { deployment: { id: "shop", runtime: "dynamic", billing: { fixed_monthly_cost_usd: 7, monthlyTotalUsdE8: "900000000" } } }] };
+  const changed = { "PATCH /api/deployments/shop/env": ACCEPTED, "GET /api/deployments/shop": [200, { deployment: { id: "shop", runtime: "dynamic", billing: { state: "active", fixed_monthly_cost_usd: 7, monthlyTotalUsdE8: "900000000" } } }] };
   const patches = async (agreed) => (await run("varity_set_env", { deployment: "shop", path: dir, keys: ["API_KEY"], confirm: true, ...agreed }, changed)).calls.filter((call) => call.method === "PATCH").length;
   assert.equal(await patches({}), 0, "a restart that changes the price needs the new price agreed");
   assert.equal(await patches({ agreed_monthly_max_usd: 9 }), 1);
@@ -340,11 +340,8 @@ test("J-19, ux402 finding 12: the confirm question states the held amount from t
   const hold = async (deployment) => (await run("varity_set_env", { deployment: "shop", path: dir, keys: ["API_KEY"], confirm: undefined }, {
     "GET /api/deployments/shop": [200, { deployment: { id: "shop", runtime: "dynamic", ...deployment } }],
   })).out.message;
-  assert.match(await hold({ billing: { fixed_monthly_cost_usd: 7, billing_basis: "free_allowance" } }), /It is free on this account, so nothing is held/);
-  const unread = await hold({ billing: null });
-  assert.match(unread, /holds one month's maximum of its price/);
-  assert.doesNotMatch(unread, /\$/, "no amount is made up when none is served");
-  const attached = (size_gb) => hold({ resource_profile: { attached_resources: [{ service: "postgres", size_gb }] } });
+  assert.match(await hold({ billing: { state: "active", fixed_monthly_cost_usd: 7, billing_basis: "free_allowance" } }), /It is free on this account, so nothing is held/);
+  const attached = (size_gb) => hold({ billing: { state: "active", fixed_monthly_cost_usd: 7 }, resource_profile: { attached_resources: [{ service: "postgres", size_gb }] } });
   assert.match(await attached(10), /Your app stops for a short time while it restarts\. Its data is kept\./);
   assert.match(await attached(0), /may be unreachable for a short time/, "no app is promised an uninterrupted settings change");
 });

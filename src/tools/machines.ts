@@ -79,6 +79,7 @@ export interface MachineCreateInput {
   gpu?: boolean;
   confirm?: boolean;
   agreed_hourly_usd?: number;
+  agreed_hold_usd?: number;
 }
 
 interface MachineQuote {
@@ -116,7 +117,11 @@ async function agreeToQuote(server: McpServer, input: MachineCreateInput, quote:
   if (!hourly || !held) return noPrice("machine", "varity_machines_create");
   return askBeforePaying(server, {
     tool: "varity_machines_create", question: machineQuestion(input, quote, hourly, held), yes: "Yes, create it and start billing",
-    confirm: input.confirm, prices: [{ amount: hourly, agreed: input.agreed_hourly_usd, argument: "agreed_hourly_usd" }],
+    confirm: input.confirm,
+    prices: [
+      { amount: hourly, agreed: input.agreed_hourly_usd, argument: "agreed_hourly_usd" },
+      { amount: held, agreed: input.agreed_hold_usd, argument: "agreed_hold_usd" },
+    ],
     data: { name: input.name, quote: shownQuote(quote) },
   });
 }
@@ -291,6 +296,11 @@ export function registerMachinesTools(server: McpServer): void {
           .positive()
           .optional()
           .describe("The hourly price in USD the user agreed to, copied from this tool's confirmation_required answer. confirm: true needs it, and it must be the exact price now: any other price is asked about again."),
+        agreed_hold_usd: z
+          .number()
+          .positive()
+          .optional()
+          .describe("The amount held at the start in USD, which is the minimum charge, that the user agreed to, copied from the same answer. confirm: true needs it, and it must be the exact amount now."),
         idempotency_key: z
           .string()
           .regex(/^[A-Za-z0-9._:-]{8,128}$/)

@@ -43,7 +43,7 @@ const TEMPLATE_TERMS = [/up to \$23\.19\/month/, /Billing starts when the app is
 const PAID_CREATES = [
   ["varity_deploy", { repo_url: "https://github.com/acme/app", app_name: "acme-app" }, CREATE, [/^Deploy acme-app\?/, /up to \$56\.42\/month/],
     { "GET /api/pricing?profile=web-app&preset=pro": [503, { code: "x" }] }],
-  ["varity_deploy_template", { template: "demo", name: "shop" }, TEMPLATE_CREATE, [/^Deploy Demo as shop\?/, ...TEMPLATE_TERMS],
+  ["varity_deploy_template", { template: "demo", name: "acme-app" }, TEMPLATE_CREATE, [/^Deploy Demo as acme-app\?/, ...TEMPLATE_TERMS],
     { "GET /api/templates/demo": template({ pricing: { monthlyUsd: null } }) }],
   ["varity_deploy_agent", { agent: "demo" }, TEMPLATE_CREATE, [/^Deploy Demo\?/, ...TEMPLATE_TERMS],
     { "GET /api/templates/demo": template({ pricing: undefined }) }],
@@ -280,7 +280,7 @@ async function endedCall(name, args, route, afterYes) {
     const { pathname, search } = new URL(url);
     const sent = `${init.method ?? "GET"} ${pathname}${search}`;
     calls.push(sent);
-    const [status, body] = { ...PRICES, "GET /api/deployments/shop": [200, { deployment: { id: "shop", runtime: "dynamic", status: "live" } }],
+    const [status, body] = { ...PRICES, "GET /api/deployments/shop": [200, { deployment: { id: "shop", runtime: "dynamic", status: "live", billing: { state: "active", fixed_monthly_cost_usd: 14 } } }],
       "PATCH /api/deployments/shop/env": PRICES[CREATE] }[sent] ?? [404, { code: "not_found" }];
     return { ok: status < 300, status, json: async () => body };
   };
@@ -410,18 +410,15 @@ test("the confirming resend after a 504 is not sent once the client has ended th
 test("varity_redeploy says what the new run holds, from the app's served price", async () => {
   const { out } = await call("varity_redeploy", { name: "acme-app" }, {
     "POST /api/deployments/acme-app/redeploy": PRICES[CREATE],
-    "GET /api/deployments/acme-app": [200, { deployment: { id: "d1", status: "live", resource_profile: { attached_resources: [] }, billing: { fixed_monthly_cost_usd: 14 } } }],
+    "GET /api/deployments/acme-app": [200, { deployment: { id: "d1", status: "live", resource_profile: { attached_resources: [] }, billing: { state: "active", fixed_monthly_cost_usd: 14 } } }],
   });
   assert.match(out.message, /holds one month's maximum of its price from the account balance \(\$14\.00 for this app\)/);
-  const unread = await call("varity_redeploy", { name: "acme-app" }, { "POST /api/deployments/acme-app/redeploy": PRICES[CREATE] });
-  assert.equal(unread.out.success, true);
-  assert.doesNotMatch(unread.out.message, /\$/, "no amount is made up when none is served");
 });
 
-test("varity_redeploy asks first only when the app stops: with an attached database, or when that is not known", async () => {
+test("varity_redeploy asks first when the app stops: with an attached database, or when that is not known", async () => {
   const RESTART = "POST /api/deployments/acme-app/redeploy";
   const routes = (app) => ({ [RESTART]: PRICES[CREATE], "GET /api/deployments/acme-app": app });
-  const app = (...attached_resources) => [200, { deployment: { id: "d1", status: "live", runtime: "dynamic", resource_profile: { attached_resources }, billing: { fixed_monthly_cost_usd: 14 } } }];
+  const app = (...attached_resources) => [200, { deployment: { id: "d1", status: "live", runtime: "dynamic", resource_profile: { attached_resources }, billing: { state: "active", fixed_monthly_cost_usd: 14 } } }];
   const database = routes(app({ service: "postgres", size_gb: 10 }));
   const sent = ({ calls }) => calls.filter((route) => route === RESTART).length;
   const STOPS = /^Restart acme-app\? Your app stops for a short time while it restarts\. Its data is kept\. While an app runs, Varity holds/;
@@ -437,7 +434,7 @@ test("varity_redeploy asks first only when the app stops: with an attached datab
   assert.equal(no.out.error.code, "NOT_CONFIRMED");
   assert.equal(sent(no), 0);
 
-  const unread = await call("varity_redeploy", { name: "acme-app" }, routes([503, { code: "x" }]));
+  const unread = await call("varity_redeploy", { name: "acme-app" }, routes([200, { deployment: { id: "d1", status: "live", runtime: "dynamic", resource_profile: null, billing: { state: "active", fixed_monthly_cost_usd: 14 } } }]));
   assert.match(unread.out.message, /^Restart acme-app\? Your app may be unreachable for a short time/);
   assert.equal(sent(unread), 0);
   assert.equal(sent(await call("varity_redeploy", { name: "acme-app" }, routes(app({ service: "redis", size_gb: 0 })))), 1, "nothing stops, nothing is asked");
@@ -457,7 +454,7 @@ test("402: varity_redeploy asks when the restart changes the app's price, and co
   const RESTART = "POST /api/deployments/acme-app/redeploy";
   const app = (monthlyTotalUsdE8) => ({
     [RESTART]: PRICES[CREATE],
-    "GET /api/deployments/acme-app": [200, { deployment: { id: "d1", status: "live", runtime: "dynamic", resource_profile: { attached_resources: [] }, billing: { fixed_monthly_cost_usd: 7, monthlyTotalUsdE8 } } }],
+    "GET /api/deployments/acme-app": [200, { deployment: { id: "d1", status: "live", runtime: "dynamic", resource_profile: { attached_resources: [] }, billing: { state: "active", fixed_monthly_cost_usd: 7, monthlyTotalUsdE8 } } }],
   });
   const sent = ({ calls }) => calls.filter((route) => route === RESTART).length;
   assert.equal(sent(await call("varity_redeploy", { name: "acme-app" }, app("700000000"))), 1, "the same price is not asked about");

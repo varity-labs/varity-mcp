@@ -11,11 +11,11 @@ import {
   type PublicDeployment,
 } from "../utils/public-api.js";
 import { acceptanceSummary, checkStatusAction, lifecycleAcceptance, startUnconfirmed } from "../utils/lifecycle-acceptance.js";
-import { agreedPlanInputs, askBeforePaying, confirmInput } from "../utils/ask-user.js";
+import { agreedPlanInputs, askBeforePaying, confirmInput, confirmReplaceInput } from "../utils/ask-user.js";
 import { withProgress } from "../utils/progress.js";
 import type { CollectedFolder, PackedFolder } from "./pack.js";
 import { acceptedPrice, newAppQuestion, priceRefusal, readDeployPrice, replaceConsent, timed, type Consent, type DeployPrice } from "./deploy-price.js";
-import { appLookupRefusal, deployPrivateCopy, type FolderDeploy, type ToolResult } from "./deploy-private-copy.js";
+import { appLookupRefusal, deployPrivateCopy, locatorName, type FolderDeploy, type ToolResult } from "./deploy-private-copy.js";
 import {
   ARCHIVE_REFUSALS,
   deployDescription,
@@ -301,10 +301,13 @@ function folderName(folder: string): string {
  * no app exists; every other read failure is an unread answer and sends nothing.
  * An app that never went live has nothing to replace and no price: a failed
  * one is deployed as a new app, one still in its first deploy is waited for.
+ * The app is read under the name the gateway gives it, where the create lands.
  */
-async function liveApp(appName: string, folder: boolean): Promise<{ app: PublicDeployment } | null | ToolResult> {
+export async function liveApp(appName: string, folder = false): Promise<{ app: PublicDeployment } | null | ToolResult> {
+  const name = locatorName(appName);
   try {
-    const app = await getDeployment(appName);
+    // A name that is too short for Varity is read as given; its create is refused (400).
+    const app = await getDeployment(name.length < 3 ? appName : name);
     if (app.deleted_at || app.status === "deleting" || app.status === "deleted") return null;
     if (app.membership === "durable_only" && app.status === "failed") return null;
     if (app.membership === "durable_only" && app.status === "deploying") {
@@ -354,7 +357,7 @@ async function deployConsent(server: McpServer, appName: string, consent: Consen
   const refusal = await timed(consent, () => askBeforePaying(server, {
     tool: "varity_deploy", question, yes: "Yes, deploy it and start billing", confirm: consent.confirm,
     prices: [
-      { amount: price.largest_plan_monthly_max_usd, agreed: consent.agreedLargestUsd, argument: "agreed_monthly_max_usd" },
+      { amount: price.largest_plan_monthly_max_usd, agreed: consent.agreedMonthlyUsd, argument: "agreed_monthly_max_usd" },
       { amount: price.app_monthly_max_usd, agreed: consent.agreedSmallestUsd, argument: "agreed_smallest_plan_usd" },
     ],
     data: { app_name: appName, live: false, price },
@@ -423,20 +426,12 @@ export function registerDeployTool(server: McpServer, localSource?: LocalSource)
           ),
         confirm: confirmInput,
         ...agreedPlanInputs,
-        confirm_replace: z
-          .boolean()
-          .optional()
-          .describe(
-            "Set to true only after the user agrees to replace the app that already uses this app_name: " +
-            "deploying to a live app name starts a new run on it. It does not agree to the price of a new app. " +
-            "It counts only in a client without its own dialog and only together with the agreed_monthly_max_usd " +
-            "that the confirmation_required answer gives (0 for a free app); otherwise nothing is sent. A client that has a dialog still asks the user."
-          ),
+        confirm_replace: confirmReplaceInput,
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     },
-    async ({ path, source, repo_url, app_name, image, port, volume_size, volume_path, confirm, agreed_monthly_max_usd, agreed_smallest_plan_usd, confirm_replace }: {
-      path?: string; source?: "upload"; repo_url?: string; app_name?: string; image?: string; port?: number; volume_size?: number; volume_path?: string; confirm?: boolean; agreed_monthly_max_usd?: number; agreed_smallest_plan_usd?: number; confirm_replace?: boolean;
+    async ({ path, source, repo_url, app_name, image, port, volume_size, volume_path, confirm, agreed_monthly_max_usd, agreed_smallest_plan_usd, agreed_largest_plan_usd, confirm_replace }: {
+      path?: string; source?: "upload"; repo_url?: string; app_name?: string; image?: string; port?: number; volume_size?: number; volume_path?: string; confirm?: boolean; agreed_monthly_max_usd?: number; agreed_smallest_plan_usd?: number; agreed_largest_plan_usd?: number; confirm_replace?: boolean;
     }) => {
       const startedAt = Date.now();
       if ([repo_url, image, source].filter(Boolean).length > 1) {
@@ -446,7 +441,7 @@ export function registerDeployTool(server: McpServer, localSource?: LocalSource)
       if (volume_size != null) volume.volume_size_gb = volume_size;
       if (volume_path) volume.volume_path = volume_path;
       const consent: Consent = {
-        confirm, confirmReplace: confirm_replace, agreedLargestUsd: agreed_monthly_max_usd, agreedSmallestUsd: agreed_smallest_plan_usd,
+        confirm, confirmReplace: confirm_replace, agreedMonthlyUsd: agreed_monthly_max_usd, agreedSmallestUsd: agreed_smallest_plan_usd, agreedLargestPlanUsd: agreed_largest_plan_usd,
         image: Boolean(image), volumeGb: volume_size, answerMs: 0,
       };
       let repoUrl = repo_url;

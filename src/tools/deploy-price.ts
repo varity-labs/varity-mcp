@@ -1,5 +1,5 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { getPublicProfilePricing, VarityPublicApiError, type PublicDeployment } from "../utils/public-api.js";
+import { getDeployment, getPublicProfilePricing, VarityPublicApiError, type PublicDeployment } from "../utils/public-api.js";
 import { INFRASTRUCTURE } from "../utils/endpoints.js";
 import { monthlyMaximum, usd } from "../utils/money.js";
 import { askBeforePaying, noPrice, type AskedPrice } from "../utils/ask-user.js";
@@ -126,11 +126,11 @@ export function newAppQuestion(appName: string, price: DeployPrice, volumeGb: nu
  * What visitors notice when a live app restarts; "" when nothing stops, as for
  * a static site, which has no running copy. An app with an attached database is
  * updated where its data is, so its old copy stops first. A settings change can
- * do that to any app. Null: the app was not read.
+ * do that to any app.
  */
-export function restartStop(app: PublicDeployment | null, settingsChange = false): string {
-  if (app?.runtime === "static") return "";
-  const attached = app?.resource_profile?.attached_resources;
+function restartStop(app: PublicDeployment, settingsChange = false): string {
+  if (app.runtime === "static") return "";
+  const attached = app.resource_profile?.attached_resources;
   if (attached?.some((service) => (service.size_gb ?? 0) > 0)) return "Your app stops for a short time while it restarts. Its data is kept.";
   return attached && !settingsChange ? "" : "Your app may be unreachable for a short time while it restarts.";
 }
@@ -148,9 +148,12 @@ export function replaceStop(app: PublicDeployment): string {
   if (!attached) {
     return "Varity could not read whether it stores data in a database or object storage: if it does, Varity refuses a new version that leaves that out, and the app stays as it is. " + restartStop(app);
   }
-  const names = attached.filter((service) => (service.size_gb ?? 0) > 0).map((service) => service.service ?? "a database").join(" and ");
+  const services = attached.filter((service) => (service.size_gb ?? 0) > 0).map((service) => service.service ?? "a database");
+  const ownGb = app.resource_profile?.persistent_storage_gb ?? 0;
+  const names = [...services, ...(ownGb > 0 ? [`its own ${ownGb} GB volume`] : [])].join(" and ");
   return [
-    names && `Your app stops for a short time during the update. It stores data in ${names}: Varity refuses a new version that leaves out ${names}, and the app stays as it is.`,
+    services.length > 0 && "Your app stops for a short time during the update.",
+    names && `It stores data in ${names}: Varity refuses a new version that leaves out ${names}, and the app stays as it is.`,
     attached.some(({ service }) => service === "redis") &&
       "It uses Redis, which this tool cannot name: the new version runs without it. Use the Varity CLI or dashboard instead.",
   ].filter(Boolean).join(" ");
@@ -180,14 +183,51 @@ export function nextMonthly(billing: Billing, addedGb = 0): number | null {
   return Number.isFinite(total) && total > 0 ? Math.round(total / 1e6) / 100 : served;
 }
 
-/** The new price a restart gives a live app and its sentence; both empty when it stays the same. Null: the app was not read. */
-export function restartPrice(app: PublicDeployment | null, agreed: number | undefined): { text: string; prices: AskedPrice[] } {
-  if (!app) return { text: "Varity could not read the app's price, which can change when an app restarts.", prices: [] };
-  const [now, next] = [servedMonthly(app.billing), nextMonthly(app.billing)];
-  if (now === null || next === null || next === now) return { text: "", prices: [] };
+/** The app's own read before a restart; a slow one must not keep the user waiting. */
+const APP_READ_TIMEOUT_MS = 10_000;
+
+const notRead = (what: string, name: string) => errorResponse(
+  "APP_NOT_READ", `Varity could not read ${what}, so nothing was sent or changed.`,
+  `Trying again is safe: call the tool again in a minute. If the answer stays the same, look at ${name} with varity_deploy_status.`
+);
+
+/** The app a restart is about, or the refusal when it was not read: nothing is sent then. */
+export async function readAppToRestart(name: string): Promise<PublicDeployment | ReturnType<typeof errorResponse>> {
+  try {
+    return await getDeployment(name, APP_READ_TIMEOUT_MS);
+  } catch (err) {
+    const status = err instanceof VarityPublicApiError ? err.status ?? 0 : 0;
+    if (status === 404) {
+      return errorResponse("DEPLOYMENT_NOT_FOUND", `No deployment found with name "${name}". Nothing was changed.`, `Check the exact name with varity_deploy_status or at ${INFRASTRUCTURE.DASHBOARD}.`);
+    }
+    // Refused for a reason the user can act on, such as the sign-in; 408 and 429 pass by themselves.
+    if (err instanceof VarityPublicApiError && status >= 400 && status < 500 && status !== 408 && status !== 429) {
+      return errorResponse(err.code, `${err.message} Nothing was sent or changed.`, err.action ?? "Check the request and retry.");
+    }
+    return notRead(`the app ${name}`, name);
+  }
+}
+
+/** What a restart does to a live app, its price when that is a new cost, and what it holds. */
+export interface RestartTerms { effects: string; prices: AskedPrice[]; hold: string }
+
+/**
+ * The terms of a restart (`varity_redeploy`, `varity_set_env`), or the refusal
+ * when the price or the billing state is not served: nothing is sent then.
+ * `effects` is empty when visitors, price and billing all stay as they are.
+ */
+export function restartTerms(name: string, app: PublicDeployment, agreed: number | undefined, settingsChange = false): RestartTerms | ReturnType<typeof errorResponse> {
+  const [now, next, state] = [servedMonthly(app.billing), nextMonthly(app.billing), app.billing?.state];
+  if (now === null || next === null) return notRead(`the price of ${name}`, name);
+  if (state !== "active" && state !== "stopped") return notRead(`whether ${name} is billed right now`, name);
+  const stopped = state === "stopped";
+  const price = stopped
+    ? `Its billing has stopped: the restart starts billing again, ${next === 0 ? "and it is free on this account now" : `up to ${usd(next)}/month`}.`
+    : next === now ? "" : `The restart changes its price: up to ${usd(now)}/month now, up to ${usd(next)}/month after it.`;
   return {
-    text: `The restart changes its price: up to ${usd(now)}/month now, up to ${usd(next)}/month after it.`,
-    prices: [{ amount: next, agreed, argument: "agreed_monthly_max_usd" }],
+    effects: [restartStop(app, settingsChange), price].filter(Boolean).join(" "),
+    prices: price ? [{ amount: next, agreed, argument: "agreed_monthly_max_usd" }] : [],
+    hold: stopped && next > 0 ? appTerms(usd(next)) : restartHold(app.billing, next),
   };
 }
 
@@ -205,36 +245,47 @@ export function restartHold(billing: Billing, monthly = nextMonthly(billing)): s
 /**
  * mcp#111: a deploy to an already-live app name replaces that app, so ask
  * before any create or upload. It states the app's price and the highest one it
- * can become; `confirm_replace: true` must carry the first where the client has
- * no dialog (0 for a free app). Without both prices nothing is asked or sent.
+ * can become; `confirm_replace: true` must carry both where the client has no
+ * dialog (0 for a free app). Without a served price nothing is asked or sent.
+ * A `template` has one price of its own and no larger plan.
  */
-export async function replaceConsent(server: McpServer, appName: string, app: PublicDeployment, consent: Consent) {
+export async function replaceConsent(
+  server: McpServer, appName: string, app: PublicDeployment, consent: Consent, template?: { tool: string; label: string; monthlyUsd: number }
+) {
+  const tool = template?.tool ?? "varity_deploy";
   const addedGb = consent.volumeGb === undefined ? 0 : consent.volumeGb - (app.resource_profile?.persistent_storage_gb ?? 0);
-  const [now, next] = [servedMonthly(app.billing), nextMonthly(app.billing, addedGb)];
+  const [now, next] = [servedMonthly(app.billing), template ? template.monthlyUsd : nextMonthly(app.billing, addedGb)];
   if (now === null || next === null) {
-    return noPrice("app", "varity_deploy", ` If the price is still not there, update ${appName} in the Varity dashboard (${INFRASTRUCTURE.DASHBOARD}), or pass a different app_name to deploy a separate app.`);
+    return noPrice("app", tool, ` If the price is still not there, update ${appName} in the Varity dashboard (${INFRASTRUCTURE.DASHBOARD}), or pass a different ${template ? "name" : "app_name"} to deploy a separate app.`);
   }
-  let largest: Awaited<ReturnType<typeof readLargestPlan>>;
+  let largest: Awaited<ReturnType<typeof readLargestPlan>> | undefined;
   try {
-    largest = await readLargestPlan(app, addedGb);
+    if (!template) largest = await readLargestPlan(app, addedGb);
   } catch (err) {
     return priceRefusal(err);
   }
+  const larger = largest && largest.monthly_max_usd > next ? largest : undefined;
   const price =
     `${now === 0 ? "It is free on this account now." : `It costs ${monthlyMaximum(now)} now.`}` +
-    `${next === now ? "" : ` The new version costs up to ${usd(next)}/month on the same plan.`}` +
-    `${largest.monthly_max_usd > next ? ` If the new code needs a larger plan, it costs up to ${usd(largest.monthly_max_usd)}/month at most (${largest.name}), and Varity holds that plan's price instead.` : ""}` +
-    " If the new code uses a database that the app does not have yet, its storage is added to the price.";
+    `${next === now ? "" : ` The new version costs up to ${usd(next)}/month${template ? "" : " on the same plan"}.`}` +
+    `${larger ? ` If the new code needs a larger plan, it costs up to ${usd(larger.monthly_max_usd)}/month at most (${larger.name}), and Varity holds that plan's price instead.` : ""}` +
+    `${template ? "" : " If the new code uses a database that the app does not have yet, its storage is added to the price."}`;
   const refusal = await timed(consent, () => askBeforePaying(server, {
-    tool: "varity_deploy", argument: "confirm_replace", confirm: consent.confirmReplace, yes: "Yes, replace the live app",
+    tool, argument: "confirm_replace", confirm: consent.confirmReplace, yes: "Yes, replace the live app",
     question:
       `An app named ${appName} is already live at ${app.public_url ?? app.url ?? "its current address"}. ` +
-      `Deploying replaces its current code and starts a new run. ${price} ` +
+      `Deploying ${template ? `${template.label} replaces its running version` : "replaces its current code"} and starts a new run. ${price} ` +
       `${[replaceStop(app), restartHold(app.billing, next)].filter(Boolean).join(" ")} Replace it?`,
-    prices: [{ amount: next, agreed: consent.agreedLargestUsd, argument: "agreed_monthly_max_usd" }],
+    prices: [
+      { amount: next, agreed: consent.agreedMonthlyUsd, argument: "agreed_monthly_max_usd", orLess: true },
+      ...(larger ? [{ amount: larger.monthly_max_usd, agreed: consent.agreedLargestPlanUsd, argument: "agreed_largest_plan_usd" as const, orLess: true as const }] : []),
+    ],
     nothing: "nothing was sent and the live app was not changed",
-    otherwise: " Or pass a different app_name to deploy a separate app.",
-    data: { app_name: appName, live: true, price: { monthly_max_usd: next, largest_plan_monthly_max_usd: largest.monthly_max_usd, largest_plan: largest.name } },
+    otherwise: ` Or pass a different ${template ? "name" : "app_name"} to deploy a separate app.`,
+    data: {
+      app_name: appName, live: true,
+      price: { monthly_max_usd: next, ...(largest ? { largest_plan_monthly_max_usd: largest.monthly_max_usd, largest_plan: largest.name } : {}) },
+    },
   }));
   if (!refusal) consent.replaceAgreed = true;
   return refusal;
@@ -261,7 +312,10 @@ export async function timed<T>(consent: Consent, ask: () => Promise<T>): Promise
 export interface Consent {
   confirm?: boolean;
   confirmReplace?: boolean;
-  agreedLargestUsd?: number;
+  /** `agreed_monthly_max_usd`: the largest plan of a new app, or a replaced app's own price. */
+  agreedMonthlyUsd?: number;
+  /** `agreed_largest_plan_usd`: the largest plan a replacement can need. */
+  agreedLargestPlanUsd?: number;
   agreedSmallestUsd?: number;
   image: boolean;
   volumeGb?: number;

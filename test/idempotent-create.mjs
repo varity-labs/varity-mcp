@@ -19,7 +19,7 @@ process.env.VARITY_DEPLOY_KEY = "deploy-key";
 const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
 const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
 const { createVarityServer } = await import("../dist/server.js");
-const { DEPLOY_PRICE, PRICE_READ, withAgreement } = await import("./fixtures/priced-deploy.mjs");
+const { DEPLOY_PRICE, PRICE_READ, runningApp, withAgreement } = await import("./fixtures/priced-deploy.mjs");
 
 const RUN_ID = "19c9f0b2-5ffa-4391-a096-dd964787f929";
 const TEMPLATE = { id: "demo", name: "Demo", private: false, required_env: [], requiredEnv: [], pricing: { monthlyUsd: 14 }, certification: { state: "certified" } };
@@ -108,6 +108,7 @@ for (const tool of ["varity_deploy_template", "varity_deploy_agent"]) {
       "GET /api/templates/demo": [[200, { template: TEMPLATE }]],
       "POST /api/templates/demo/deploy": [UNCONFIRMED, ACCEPTED],
       [RUN_ROUTE]: [[200, { public_status: "deploying", outcome: null }]],
+      "GET /api/deployments/my-demo": [[404, { code: "deployment_not_found", message: "Deployment not found." }]],
     }, tool, arg);
     assert.equal(spawned, false);
     const sent = posts(calls, "POST /api/templates/demo/deploy");
@@ -172,6 +173,7 @@ test("varity_deploy: an Idempotency-Key and one resend with the same key after 5
 
 test("varity_redeploy: an Idempotency-Key and one resend with the same key after 504", async () => {
   const { out, calls } = await callTool({
+    "GET /api/deployments/my-api": [runningApp("dynamic")],
     "POST /api/deployments/my-api/redeploy": [UNCONFIRMED, ACCEPTED],
     [RUN_ROUTE]: [[200, { public_status: "deploying" }]],
   }, "varity_redeploy", { name: "my-api" });

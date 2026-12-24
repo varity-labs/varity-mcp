@@ -9,9 +9,10 @@ import {
   type PublicRunAcceptance,
 } from "../utils/public-api.js";
 import { acceptanceSummary, lifecycleAcceptance } from "../utils/lifecycle-acceptance.js";
-import { agreedMonthlyInput, askBeforePaying, ASKS_FIRST, confirmInput, noPrice } from "../utils/ask-user.js";
+import { agreedMonthlyInput, askBeforePaying, ASKS_FIRST, confirmInput, confirmReplaceInput, noPrice } from "../utils/ask-user.js";
 import { monthlyMaximum } from "../utils/money.js";
-import { templateTerms } from "./deploy-price.js";
+import { liveApp } from "./deploy.js";
+import { replaceConsent, templateTerms } from "./deploy-price.js";
 import { withoutValues } from "../utils/redact.js";
 import type { ProjectEnvReader } from "./env-file.js";
 
@@ -150,7 +151,7 @@ async function templateInfo(id: string) {
 
 async function deployTemplate(
   server: McpServer, tool: string, templateId: string,
-  { name, confirm, agreed, envSource }: { name?: string; confirm?: boolean; agreed?: number; envSource?: TemplateEnvSource }
+  { name, confirm, confirmReplace, agreed, envSource }: { name?: string; confirm?: boolean; confirmReplace?: boolean; agreed?: number; envSource?: TemplateEnvSource }
 ) {
   let template: TemplateMeta;
   try {
@@ -182,7 +183,12 @@ async function deployTemplate(
   const terms = templateTerms(monthlyUsd);
   // One question covers the price and, for a template that needs them, the setting names.
   const settings = envFromFile ? ` with ${requiredEnv.join(", ")} from your ${envSource!.envFile ?? ".env"} file` : "";
-  const ask = () => askBeforePaying(server, {
+  // A create with the name of a live app replaces that app (mcp#111): the same question as varity_deploy.
+  const live = name ? await liveApp(name) : null;
+  if (live && "content" in live) return live;
+  const ask = () => live ? replaceConsent(
+    server, name!, live.app, { confirmReplace, agreedMonthlyUsd: agreed, image: true, answerMs: 0 }, { tool, label: `${label}${settings}`, monthlyUsd }
+  ) : askBeforePaying(server, {
     tool, confirm, yes: "Yes, deploy it and start billing",
     prices: [{ amount: monthlyUsd, agreed, argument: "agreed_monthly_max_usd" }],
     question: `Deploy ${label}${name ? ` as ${name}` : ""}${settings}? ${terms}`,
@@ -265,15 +271,16 @@ export function registerTemplateTools(server: McpServer, readEnv?: ProjectEnvRea
         name: z
           .string()
           .optional()
-          .describe("Memorable deployment name. Defaults to <template>-derived name if omitted."),
+          .describe("Memorable deployment name. Defaults to <template>-derived name if omitted. The name of a live app replaces that app, after the user agreed."),
         ...(readEnv ? envInputs : {}),
         confirm: confirmInput,
         agreed_monthly_max_usd: agreedMonthlyInput,
+        confirm_replace: confirmReplaceInput,
       },
     },
-    async ({ template, name, path, env_file, confirm, agreed_monthly_max_usd: agreed }: { template: string; name?: string; path?: string; env_file?: string; confirm?: boolean; agreed_monthly_max_usd?: number }) =>
+    async ({ template, name, path, env_file, confirm, agreed_monthly_max_usd: agreed, confirm_replace: confirmReplace }: { template: string; name?: string; path?: string; env_file?: string; confirm?: boolean; agreed_monthly_max_usd?: number; confirm_replace?: boolean }) =>
       deployTemplate(server, "varity_deploy_template", template, {
-        name, confirm, agreed, envSource: readEnv ? { read: readEnv, path, envFile: env_file } : undefined,
+        name, confirm, confirmReplace, agreed, envSource: readEnv ? { read: readEnv, path, envFile: env_file } : undefined,
       })
   );
 }
@@ -323,8 +330,10 @@ export function registerAgentTools(server: McpServer, readEnv?: ProjectEnvReader
           .describe("Memorable deployment name. Defaults to <template>-derived name if omitted."),
         confirm: confirmInput,
         agreed_monthly_max_usd: agreedMonthlyInput,
+        confirm_replace: confirmReplaceInput,
       },
     },
-    async ({ agent, name, confirm, agreed_monthly_max_usd: agreed }) => deployTemplate(server, "varity_deploy_agent", agent, { name, confirm, agreed })
+    async ({ agent, name, confirm, agreed_monthly_max_usd: agreed, confirm_replace: confirmReplace }) =>
+      deployTemplate(server, "varity_deploy_agent", agent, { name, confirm, confirmReplace, agreed })
   );
 }
