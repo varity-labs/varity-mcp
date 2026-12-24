@@ -227,8 +227,8 @@ or release state.
   storage, for code also the account's static-site price; the largest then
   includes the storage of an added database); the accepted answer returns it as `price`. `confirm_replace: true` agrees only to replace a live
   app, by a deploy or a template; it needs the new version's price as
-  `agreed_monthly_max_usd` (0 when free) and, for code, that of a larger plan it
-  can need (`agreed_largest_plan_usd`). An unserved price answers `PRICE_UNAVAILABLE`. An app that never
+  `agreed_monthly_max_usd` (0 when free) and, for code, that of a larger plan
+  unless it has a database (`agreed_largest_plan_usd`). An unserved price answers `PRICE_UNAVAILABLE`. An app that never
   went live (`durable_only`) is asked about as a new app after a failed first
   deploy; during one the answer is `DEPLOY_IN_PROGRESS`. A template uses its
   catalog `pricing.monthlyUsd`, and one question covers it and the `.env` names.
@@ -238,8 +238,7 @@ or release state.
   `varity_redeploy` read the app first (`restartTerms`): when the app, its price
   or its billing state is not read, nothing is sent (`APP_NOT_READ`), and a new
   price or a stopped billing is asked about with its price. The
-  $0.01 minimum of a deleted paid app is the one amount in the code: no
-  route serves it.
+  $0.01 minimum of a deleted paid app is in the code: no route serves it.
 - The question says what visitors notice (`visitors`, from the served
   `resource_profile.attached_resources`): the app stays online, but with an
   attached database it stops for a short time, as any app may after a settings

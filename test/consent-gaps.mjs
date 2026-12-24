@@ -256,7 +256,21 @@ test("the static-site price is part of the agreement, and the storage of an adde
     }
   }
   const replace = await call("varity_deploy", REPO, { ...priced(7, 56), [APP]: live(PAID) });
-  assert.match(replace.text, /If the new code adds a database, its 3 GB of storage adds \$0\.47\/month\. If it needs a larger plan, the price and the hold go up to at most \$56\.47\/month \(Pro\), database storage included\. .* agreed_largest_plan_usd: 56\.47 /);
+  assert.match(replace.text, /If the new code needs a larger plan, the price and the hold go up to at most \$56\.00\/month \(Pro\)\. If the new code needs a database this app does not have, the update fails and the running version stays online\. Deploy it under a new name instead\. .* agreed_largest_plan_usd: 56 /);
+  assert.doesNotMatch(replace.text, /of storage adds|storage included/, "an update cannot add a database");
+  const stopped = await call("varity_deploy", REPO, { ...priced(7, 56), [APP]: live({ ...PAID, state: "stopped" }) });
+  assert.match(stopped.text, /the update fails and the app stays as it is\./, "nothing runs now");
+  for (const server of [undefined, REMOTE]) {
+    const routes = { ...priced(7, 56), [APP]: live(PAID, { resource_profile: { attached_resources: [{ service: "postgres", size_gb: 2 }] } }) };
+    const database = await call("varity_deploy", REPO, routes, { server });
+    assert.doesNotMatch(database.text, /larger plan|agreed_largest_plan_usd|of storage adds|does not have/, "an update of an app with a database keeps its plan and its databases");
+    assert.equal((await call("varity_deploy", { ...REPO, confirm_replace: true, agreed_monthly_max_usd: 14 }, routes, { server })).sent.length, 1);
+    assert.deepEqual((await call("varity_deploy", { ...REPO, confirm_replace: true, agreed_monthly_max_usd: 15 }, routes, { server })).sent, []);
+  }
+  const site = await call("varity_deploy", REPO, { ...priced(7, 56), [APP]: live(PAID, { runtime: "static" }) });
+  assert.match(site.text, /If the new code uses a database, its 3 GB of storage adds \$0\.47\/month\. If the new code needs a larger plan, .* \$56\.47\/month \(Pro\), database storage included\./, "a static site has no server to update");
+  const over = await call("varity_deploy", { image: "ghcr.io/acme/app:1", app_name: "acme-app" }, { ...priced(7, 56), [APP]: live(PAID) });
+  assert.doesNotMatch(over.text, /database/);
   const image = await call("varity_deploy", { image: "ghcr.io/acme/app:1", app_name: "acme-app" }, priced(7, 56));
   assert.doesNotMatch(image.text, /database|static/, "an image brings neither");
   assert.match(image.text, /at most \$56\.00\/month \(Pro\)\./);

@@ -70,7 +70,7 @@ export const agreedPlanInputs = {
     "confirm: true and confirm_replace: true need it, and it must be the exact price now: any other price is asked about again."
   ),
   agreed_largest_plan_usd: agreedMonthlyInput.describe(
-    "Only for a replacement whose confirmation_required answer gives it: the largest plan's monthly maximum in USD (with the storage of an added database) the user agreed to, copied from that answer. " +
+    "Only for a replacement whose confirmation_required answer gives it: the largest plan's monthly maximum in USD the user agreed to, copied from that answer. " +
     "confirm_replace: true then needs it, and it must be the exact price now: any other price is asked about again."
   ),
   agreed_smallest_plan_usd: agreedMonthlyInput.describe(

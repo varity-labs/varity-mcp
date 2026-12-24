@@ -112,7 +112,7 @@ test("2.3.31 live: replacing a paid live app needs its price agreed, and a clien
   assert.equal(unseen.out.data.confirmation_required, true);
   assert.match(unseen.out.message, /costs up to \$14\.00\/month, as now\. .* with the same arguments, agreed_monthly_max_usd: 14, agreed_largest_plan_usd: 56 and confirm_replace: true\. Or pass a different app_name/);
   assert.equal(sent(unseen), 0);
-  assert.match(unseen.out.message, /If it needs a larger plan, the price and the hold go up to at most \$56\.00\/month \(Pro\), database storage included\./);
+  assert.match(unseen.out.message, /If the new code needs a larger plan, the price and the hold go up to at most \$56\.00\/month \(Pro\)\./);
   assert.equal(sent(await run({ ...REPO, agreed_monthly_max_usd: 7 }, routes)), 0, "the price is higher than the agreed one");
   for (const other of [15, 9999]) {
     const madeUp = await run({ ...REPO, agreed_monthly_max_usd: other }, routes);

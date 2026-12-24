@@ -304,7 +304,7 @@ export function restartHold(billing: Billing, monthly = nextMonthly(billing)): s
 /**
  * mcp#111: a deploy to an already-live app name replaces that app, so ask
  * before any create or upload. The question states the app's price and the
- * highest one it can become; `confirm_replace: true` must carry both exactly
+ * highest one it can become (none for an app with a database); `confirm_replace: true` must carry both exactly
  * where the client has no dialog (0 for a free app). Without a served price
  * nothing is asked or sent. A `template` has one price of its own, no larger
  * plan, and its `consent` is that of an image: it brings no database of its own.
@@ -321,9 +321,13 @@ export async function replaceQuestion(
   if (now === null || next === null) {
     return noPrice("app", tool, ` If the price is still not there, update ${appName} in the Varity dashboard (${INFRASTRUCTURE.DASHBOARD}), or pass a different ${nameArgument} to deploy a separate app.`);
   }
+  // An update of an app with a database keeps its plan and its services, and no update of a running
+  // server can add a database: the platform refuses both (`in_place_resources_changed`).
+  const server = app.runtime !== "static";
+  const database = Boolean(storedData(app)?.names.length);
   let largest: LargestPlan | undefined;
   try {
-    if (!template) largest = await readLargestPlan(app, addedGb, !consent.image);
+    if (!template && !database) largest = await readLargestPlan(app, addedGb, !consent.image && !server);
   } catch (err) {
     return priceRefusal(err);
   }
@@ -332,8 +336,10 @@ export async function replaceQuestion(
     tool, argument: "confirm_replace", confirm: consent.confirmReplace, yes: "Yes, replace the live app",
     question: [
       `Replace the live app ${appName} at ${app.public_url ?? app.url ?? "its current address"} with ${template?.label ?? "the new code"}?`,
-      visitors(app), priceChange(app.billing, now, next), databaseStorage("If the new code adds", largest?.database),
-      larger && `If it needs a larger plan, the price and the hold go up to at most ${usd(larger.monthly_max_usd)}/month (${larger.name})${included(larger.database)}.`,
+      visitors(app), priceChange(app.billing, now, next), databaseStorage("If the new code uses", largest?.database),
+      larger && `If the new code needs a larger plan, the price and the hold go up to at most ${usd(larger.monthly_max_usd)}/month (${larger.name})${included(larger.database)}.`,
+      largest && server && !consent.image && "If the new code needs a database this app does not have, the update fails and " +
+        `${app.billing?.state === "stopped" ? "the app stays as it is" : "the running version stays online"}. Deploy it under a new name instead.`,
       replaceData(app), restartHold(app.billing, next),
     ].filter(Boolean).join(" "),
     prices: [
