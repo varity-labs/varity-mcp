@@ -156,7 +156,7 @@ test("machine create surfaces a served billing code to the user", async () => {
   try {
     const out = payload(await handlers.varity_machines_create({
       name: "dev-box", profile_id: "mp-0123456789abcdef01234567", os_image: "os-ubuntu-24-04-0123456789ab",
-      ssh_public_key: "ssh-ed25519 AAAA user@host", confirm: true, agreed_hourly_usd: 0.05, agreed_hold_usd: 0.1,
+      ssh_public_key: "ssh-ed25519 AAAA user@host", confirm: true, agreed_hourly_usd: 0.05, agreed_hold_usd: 0.1, idempotency_key: "agreed-key-1",
     }));
     assert.equal(out.success, false);
     assert.equal(out.error.code, "quote_expired");

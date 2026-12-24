@@ -79,9 +79,9 @@ async function run(name, args, routes, { roots = [WORKSPACE], elicit } = {}) {
 
 /** What a restart of the $7.00 stub app holds and when it is released. */
 const RESTART =
-  "Your app restarts to use the new settings. Your app may be unreachable for a short time while it restarts. While an app runs, Varity holds one month's maximum of its price from the account balance ($7.00 for this app). " +
-  "The new run normally shares that hold, so nothing more is held; in the last two hours of a month (UTC) it can hold another $7.00 until that month is billed. " +
-  "What was not used is released when billing next settles, usually within 30 minutes after the app stops.";
+  "Your app restarts to use the new settings. The app may be away for a short time while it restarts. It costs up to $7.00/month, as now. If the app has a database, its data is kept. " +
+  "Varity already holds one month's price from your balance for it ($7.00), and holds nothing more now. In the last two hours of a month (UTC), it can hold another $7.00 for a few hours. " +
+  "What you do not use is released, usually within 30 minutes after the app stops.";
 const ACCEPTED = [202, { id: "d1", status: "redeploying", run_id: "run-1", env: { keys: ["API_KEY", "OTHER"], count: 2 } }];
 const ENV_TEXT = `# settings\nexport API_KEY=${SECRET}\nOTHER="${OTHER.replace(/"/g, '\\"')}"\nUNUSED=nope\n`;
 
@@ -342,8 +342,8 @@ test("J-19, ux402 finding 12: the confirm question states the held amount from t
   })).out.message;
   assert.match(await hold({ billing: { state: "active", fixed_monthly_cost_usd: 7, billing_basis: "free_allowance" } }), /It is free on this account, so nothing is held/);
   const attached = (size_gb) => hold({ billing: { state: "active", fixed_monthly_cost_usd: 7 }, resource_profile: { attached_resources: [{ service: "postgres", size_gb }] } });
-  assert.match(await attached(10), /Your app stops for a short time while it restarts\. Its data is kept\./);
-  assert.match(await attached(0), /may be unreachable for a short time/, "no app is promised an uninterrupted settings change");
+  assert.match(await attached(10), /The app stops for a short time while it restarts\. .* The app's data in postgres is kept\./);
+  assert.match(await attached(0), /may be away for a short time/, "no app is promised an uninterrupted settings change");
 });
 
 test("J-19: a gateway 409 refusal is mapped to plain words with no 'retry later'", async () => {

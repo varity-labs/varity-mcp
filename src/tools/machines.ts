@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { askBeforePaying, ASKS_FIRST, confirmInput, noPrice } from "../utils/ask-user.js";
@@ -111,8 +112,8 @@ function machineQuestion(input: MachineCreateInput, quote: MachineQuote, hourly:
   );
 }
 
-/** The tool's consent step: null when the user agreed to this quote, else the response to return. */
-async function agreeToQuote(server: McpServer, input: MachineCreateInput, quote: MachineQuote) {
+/** The tool's consent step, with the key that makes one agreement one machine: null when the user agreed to this quote, else the response to return. */
+async function agreeToQuote(server: McpServer, input: MachineCreateInput, quote: MachineQuote, key: { value: string; given: boolean }) {
   const { hourly_usd: hourly, authorization_usd: held } = quote;
   if (!hourly || !held) return noPrice("machine", "varity_machines_create");
   return askBeforePaying(server, {
@@ -122,7 +123,7 @@ async function agreeToQuote(server: McpServer, input: MachineCreateInput, quote:
       { amount: hourly, agreed: input.agreed_hourly_usd, argument: "agreed_hourly_usd" },
       { amount: held, agreed: input.agreed_hold_usd, argument: "agreed_hold_usd" },
     ],
-    data: { name: input.name, quote: shownQuote(quote) },
+    key, data: { name: input.name, quote: shownQuote(quote) },
   });
 }
 
@@ -305,7 +306,7 @@ export function registerMachinesTools(server: McpServer): void {
           .string()
           .regex(/^[A-Za-z0-9._:-]{8,128}$/)
           .optional()
-          .describe("Reuse the same key to retry a create without creating a second machine."),
+          .describe("The key from this tool's confirmation_required answer. confirm: true needs it: one agreement creates one machine, and a repeat with the same key creates no second one."),
       },
     },
     async (input) => {
@@ -316,9 +317,17 @@ export function registerMachinesTools(server: McpServer): void {
           "Omit additional_storage_gb for a GPU machine; its profile already includes its disk."
         );
       }
+      const key = input.idempotency_key ?? `mcp-machine-create:${randomUUID()}`;
       try {
-        return await quoteAndCreateMachine(input, (quote) => agreeToQuote(server, input, quote));
+        return await quoteAndCreateMachine({ ...input, idempotency_key: key }, (quote) => agreeToQuote(server, input, quote, { value: key, given: input.idempotency_key !== undefined }));
       } catch (err) {
+        // A repeat brings a new quote, so the platform sees the used key with another request.
+        if (err instanceof VarityPublicApiError && err.code === "idempotency_conflict") {
+          return errorResponse(
+            "MACHINE_ALREADY_REQUESTED", "A machine was already requested with this idempotency_key, so no second one was created or charged.",
+            "Look at it with varity_machines_list. For another machine, call varity_machines_create again without confirm and idempotency_key: the user is then asked again."
+          );
+        }
         return apiError(err, "MACHINE_CREATE_FAILED", "Could not create the machine.");
       }
     }

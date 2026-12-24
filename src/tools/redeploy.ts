@@ -5,7 +5,7 @@ import { redeploy, VarityPublicApiError } from "../utils/public-api.js";
 import { lifecycleAcceptance } from "../utils/lifecycle-acceptance.js";
 import { INFRASTRUCTURE } from "../utils/endpoints.js";
 import { deploymentRef } from "../utils/deployment-ref.js";
-import { agreedRestartInput, askBeforeChange } from "../utils/ask-user.js";
+import { agreedRestartInput, askBeforePaying, changeQuestion, type Asked } from "../utils/ask-user.js";
 import { readAppToRestart, restartHold, restartTerms } from "./deploy-price.js";
 
 /** `varity_redeploy` → `POST /api/deployments/:name/redeploy` through the one public-API client. */
@@ -53,16 +53,20 @@ export function registerRedeployTool(server: McpServer): void {
     },
     async ({ name, confirm, agreed_monthly_max_usd }) => {
       try {
-        const app = await readAppToRestart(name);
-        if ("content" in app) return app;
-        const terms = restartTerms(name, app, agreed_monthly_max_usd);
-        if ("content" in terms) return terms;
-        const declined = terms.effects && await askBeforeChange(server, {
-          question: `Restart ${name}? ${terms.effects} ${terms.hold}`, prices: terms.prices, yes: "Yes, restart the app",
-          confirm, refusal: "NOT_CONFIRMED", data: { app_name: name },
-        });
+        let hold = "";
+        const read = async (): Promise<Asked> => {
+          const app = await readAppToRestart(name);
+          if ("content" in app) return app;
+          const terms = restartTerms(name, app, agreed_monthly_max_usd);
+          if ("content" in terms) return terms;
+          hold = terms.hold;
+          return terms.asks ? changeQuestion({
+            question: `Restart ${name}? ${terms.text}`, prices: terms.prices, yes: "Yes, restart the app", confirm, data: { app_name: name },
+          }) : null;
+        };
+        const declined = await askBeforePaying(server, await read(), read);
         if (declined) return declined;
-        return await redeployAccepted(name, await redeploy(name), terms.hold);
+        return await redeployAccepted(name, await redeploy(name), hold);
       } catch (err) {
         if (err instanceof VarityPublicApiError && err.status === 404) {
           return errorResponse(

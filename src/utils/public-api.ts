@@ -913,7 +913,7 @@ export async function deleteMachine(
  */
 export async function getPublicProfilePricing(
   profile: string | undefined,
-  options: { persistent_gb?: number; preset?: string } = {}
+  options: { persistent_gb?: number; preset?: string; services?: string } = {}
 ): Promise<Record<string, unknown>> {
   const query = new URLSearchParams();
   for (const [name, value] of Object.entries({ profile, ...options })) if (value) query.set(name, String(value));

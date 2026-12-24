@@ -21,7 +21,7 @@ const { ElicitRequestSchema } = await import("@modelcontextprotocol/sdk/types.js
 const { AGREED, DEPLOY_PRICE, LIVE_BILLING, PRICE_READ } = await import("./fixtures/priced-deploy.mjs");
 
 /** The largest plan a new version can take: every replacement reads it. */
-const LARGEST = [200, { monthly_max_usd: 56, preset: { id: "pro", name: "Pro" } }];
+const LARGEST = [200, { monthly_max_usd: 56, preset: { id: "pro", name: "Pro" }, attached_services: DEPLOY_PRICE[1].attached_services }];
 const RUN_ID = "19c9f0b2-5ffa-4391-a096-dd964787f929";
 
 async function run(args, routes, answer) {
@@ -63,7 +63,7 @@ test("#111: deploying to a live app name returns confirmation_required and sends
   assert.equal(out.data.confirmation_required, true, JSON.stringify(out));
   assert.equal(out.data.sent, false);
   assert.equal(calls.filter((call) => call === "POST /api/deployments").length, 0, calls.join(", "));
-  assert.match(out.message, /already live/);
+  assert.match(out.message, /Replace the live app acme-app/);
   assert.match(out.message, /confirm_replace: true/);
 });
 
@@ -110,14 +110,20 @@ test("2.3.31 live: replacing a paid live app needs its price agreed, and a clien
 
   const unseen = await run({ ...REPO, agreed_monthly_max_usd: undefined }, routes);
   assert.equal(unseen.out.data.confirmation_required, true);
-  assert.match(unseen.out.message, /up to \$14\.00\/month .* with the same arguments, agreed_monthly_max_usd: 14, agreed_largest_plan_usd: 56 and confirm_replace: true\. Or pass a different app_name/);
+  assert.match(unseen.out.message, /costs up to \$14\.00\/month, as now\. .* with the same arguments, agreed_monthly_max_usd: 14, agreed_largest_plan_usd: 56 and confirm_replace: true\. Or pass a different app_name/);
   assert.equal(sent(unseen), 0);
-  assert.match(unseen.out.message, /If the new code needs a larger plan, it costs up to \$56\.00\/month at most \(Pro\)/);
+  assert.match(unseen.out.message, /If the new code needs a larger plan, the price and the hold go up to at most \$56\.00\/month \(Pro\)\./);
   assert.equal(sent(await run({ ...REPO, agreed_monthly_max_usd: 7 }, routes)), 0, "the price is higher than the agreed one");
+  for (const other of [15, 9999]) {
+    const madeUp = await run({ ...REPO, agreed_monthly_max_usd: other }, routes);
+    assert.equal(madeUp.out.data.confirmation_required, true, "only the exact price is agreed");
+    assert.equal(sent(madeUp), 0);
+  }
+  assert.equal(sent(await run({ ...REPO, agreed_monthly_max_usd: 14, agreed_largest_plan_usd: 9999 }, routes)), 0, "also for the largest plan");
   assert.equal(sent(await run({ ...REPO, agreed_monthly_max_usd: 14 }, routes)), 1);
 
   const no = await run({ ...REPO, agreed_monthly_max_usd: 14 }, routes, { action: "decline" });
-  assert.match(no.asked[0], /already live at https:\/\/acme-app\.varity\.app\. .* Replace it\?$/);
+  assert.match(no.asked[0], /^Replace the live app acme-app at https:\/\/acme-app\.varity\.app with the new code\? /);
   assert.equal(no.out.error.code, "NOT_CONFIRMED");
   assert.equal(sent(no), 0);
   const yes = await run(REPO, routes, { action: "accept", content: { confirm: true } });
@@ -132,13 +138,13 @@ test("402: replacing a free app needs agreed_monthly_max_usd: 0; with no served 
   const FREE = live({ fixed_monthly_cost_usd: 7, billing_basis: "free_allowance" });
 
   const free = await run(REPO, FREE);
-  assert.match(free.out.message, /It is free on this account now\. If the new code needs a larger plan, it costs up to \$56\.00\/month at most \(Pro\).* agreed_monthly_max_usd: 0, agreed_largest_plan_usd: 56 and confirm_replace: true/);
+  assert.match(free.out.message, /It is free on this account, as now\. If the new code needs a larger plan, the price and the hold go up to at most \$56\.00\/month \(Pro\).* agreed_monthly_max_usd: 0, agreed_largest_plan_usd: 56 and confirm_replace: true/);
   assert.equal(sent(free), 0);
   assert.equal(sent(await run({ ...REPO, agreed_monthly_max_usd: 0 }, FREE)), 1);
 
   const stored = await run({ ...REPO, agreed_monthly_max_usd: 0, volume_size: 10, volume_path: "/data" },
     live({ fixed_monthly_cost_usd: 7, billing_basis: "free_allowance", monthlyTotalUsdE8: "700000000", storageUsdPerGbMonthE8: "10000000" }));
-  assert.match(stored.out.message, /The new version costs up to \$8\.00\/month on the same plan\..* agreed_monthly_max_usd: 8, /, "added storage ends the free price");
+  assert.match(stored.out.message, /It is free on this account now and costs up to \$8\.00\/month after this\..* agreed_monthly_max_usd: 8, /, "added storage ends the free price");
   assert.equal(sent(stored), 0);
 
   for (const routes of [live(null), live({ fixed_monthly_cost_usd: 7 }, { [PRICE_READ]: [503, { code: "x" }] })]) {
@@ -147,11 +153,11 @@ test("402: replacing a free app needs agreed_monthly_max_usd: 0; with no served 
     assert.equal(sent(unread), 0);
   }
   const never = await run(REPO, live(null));
-  assert.match(never.out.error.suggestion, /in a minute\. If the price is still not there, update acme-app in the Varity dashboard \(https:.*\), or pass a different app_name/);
+  assert.match(never.out.error.suggestion, /If the price is still not there, update acme-app in the Varity dashboard \(https:.*\), or pass a different app_name/);
 
   const raised = await run({ ...REPO, agreed_monthly_max_usd: 7 }, live({ fixed_monthly_cost_usd: 7, monthlyTotalUsdE8: "900000000", persistentStorageGb: 10, storageUsdPerGbMonthE8: "16000000" }));
-  assert.match(raised.out.message, /It costs up to \$7\.00\/month .* now\. The new version costs up to \$9\.00\/month on the same plan\..* agreed_monthly_max_usd: 9, /);
-  assert.match(raised.out.message, /up to \$57\.60\/month at most \(Pro\)/, "the largest plan with the app's 10 GB database");
+  assert.match(raised.out.message, /It costs up to \$7\.00\/month now and up to \$9\.00\/month after this\..* agreed_monthly_max_usd: 9, /);
+  assert.match(raised.out.message, /at most \$57\.60\/month \(Pro\)/, "the largest plan with the app's 10 GB database");
   assert.equal(sent(raised), 0);
 });
 

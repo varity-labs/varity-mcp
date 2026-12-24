@@ -26,6 +26,7 @@ const PRICES = {
   "GET /api/deployments/acme-app": [404, { code: "deployment_not_found", message: "none" }],
   "GET /api/pricing?profile=web-app": [200, { monthly_max_usd: 7.31, preset: { id: "starter", name: "Starter" } }],
   "GET /api/pricing?profile=web-app&preset=pro": [200, { monthly_max_usd: 56.42, preset: { id: "pro", name: "Pro" } }],
+  "GET /api/pricing?profile=web-app&preset=pro&services=postgres": [200, { attached_services: [{ service: "postgres", storage_gb: 3, monthly_amount_usd: 0.47 }] }],
   "GET /api/pricing?profile=static-site": [200, { monthly_max_usd: 1.17, quote_scope: "account" }],
   [CREATE]: [202, { id: "d1", app_name: "acme-app", status: "deploying", run_id: "19c9f0b2-5ffa-4391-a096-dd964787f929" }],
 };
@@ -39,9 +40,9 @@ Object.assign(PRICES, {
   [QUOTE]: [200, { quote_token: "aq1.token-abcdefgh", hourly_usd: 0.0137, authorization_usd: 0.0274, valid_until: "2999-01-01T00:00:00Z" }],
   [MACHINE_CREATE]: [202, { machine_id: "m-1", operation: {} }],
 });
-const TEMPLATE_TERMS = [/up to \$23\.19\/month/, /Billing starts when the app is live/, /holds one month's maximum .* \(\$23\.19\)\. .* released/];
+const TEMPLATE_TERMS = [/up to \$23\.19\/month/, /Billing starts when the app is live/, /holds one month's price from your balance \(\$23\.19\)\. .* released/];
 const PAID_CREATES = [
-  ["varity_deploy", { repo_url: "https://github.com/acme/app", app_name: "acme-app" }, CREATE, [/^Deploy acme-app\?/, /up to \$56\.42\/month/],
+  ["varity_deploy", { repo_url: "https://github.com/acme/app", app_name: "acme-app" }, CREATE, [/^Deploy acme-app\?/, /at most \$56\.42\/month/],
     { "GET /api/pricing?profile=web-app&preset=pro": [503, { code: "x" }] }],
   ["varity_deploy_template", { template: "demo", name: "acme-app" }, TEMPLATE_CREATE, [/^Deploy Demo as acme-app\?/, ...TEMPLATE_TERMS],
     { "GET /api/templates/demo": template({ pricing: { monthlyUsd: null } }) }],
@@ -54,9 +55,10 @@ const PAID_CREATES = [
     /Billing starts when the machine is ready to log in to and runs until you delete it/, /shut down or restarted still costs the same/,
   ], { [QUOTE]: [200, { quote_token: "aq1.token-abcdefgh" }] }],
 ];
+const KEY = /idempotency_key: "[^"]+"/;
 const REPO = { repo_url: "https://github.com/acme/app", app_name: "acme-app" };
 /** A client without a dialog that agrees to the prices `confirmation_required` gave. */
-const AGREED = { confirm: true, agreed_monthly_max_usd: 56.42, agreed_smallest_plan_usd: 7.31 };
+const AGREED = { confirm: true, agreed_monthly_max_usd: 56.42, agreed_smallest_plan_usd: 7.31, agreed_static_site_usd: 1.17 };
 
 const DASHBOARD = "https://developer.store.varity.so/dashboard";
 const YES = { action: "accept", content: { confirm: true } };
@@ -90,11 +92,11 @@ const creates = (calls) => calls.filter((route) => route === CREATE).length;
 
 function assertStatesPrice(text) {
   assert.match(text, /^Deploy acme-app\?/);
-  assert.match(text, /up to \$7\.31\/month .*smallest plan \(Starter\)/);
-  assert.match(text, /largest \(Pro\) is up to \$56\.42\/month/);
+  assert.match(text, /up to \$7\.31\/month \(USD\) on the smallest plan \(Starter\)\./);
+  assert.match(text, /larger plan, it costs at most \$56\.42\/month \(Pro\)\./);
   assert.match(text, /static site .* costs \$1\.17\/month on this account/);
   assert.match(text, /Billing starts when the app is live/);
-  assert.match(text, /holds one month's maximum .* \(\$7\.31 on Starter\)\. .* released .* usually within 30 minutes after the app stops/);
+  assert.match(text, /holds one month's price from your balance \(\$7\.31 on Starter\)\. .* released, usually within 30 minutes after the app stops/);
 }
 
 test("finding 11: a client with a dialog asks the user the served price; only a yes creates the app", async () => {
@@ -113,7 +115,7 @@ test("finding 11: a client with no dialog gets the price and confirmation_requir
   assert.equal(first.out.data.confirmation_required, true);
   assert.equal(first.out.data.sent, false);
   assertStatesPrice(first.out.message);
-  assert.match(first.out.message, /Nothing has been sent yet\. .*, agreed_monthly_max_usd: 56\.42, agreed_smallest_plan_usd: 7\.31 and confirm: true\.$/);
+  assert.match(first.out.message, /Nothing has been sent yet\. .*, agreed_monthly_max_usd: 56\.42, agreed_smallest_plan_usd: 7\.31, agreed_static_site_usd: 1\.17 and confirm: true\.$/);
   assert.equal(creates(first.calls), 0);
 
   const second = await call("varity_deploy", { ...REPO, ...AGREED });
@@ -136,7 +138,7 @@ test("a client with a dialog is asked the price whatever the call confirms, and 
   const live = { "GET /api/deployments/acme-app": [200, { deployment: { id: "d1", status: "live", billing: { fixed_monthly_cost_usd: 14 } } }] };
   const unasked = await call("varity_deploy", { ...REPO, confirm: true }, live);
   assert.equal(unasked.out.data.live, true, "agreeing to a price is not agreeing to replace a live app");
-  assert.match(unasked.out.message, /\$14\.00 for this app/);
+  assert.match(unasked.out.message, /for it \(\$14\.00\)/);
   assert.equal(creates(unasked.calls), 0);
 });
 
@@ -201,7 +203,7 @@ test("an accepted new app states its price; a private repository asks once and c
   assert.equal(out.data.price.app_monthly_max_usd, 7.31);
 });
 
-for (const [tool, args, create, terms, unpriced] of PAID_CREATES) {
+for (let [tool, args, create, terms, unpriced] of PAID_CREATES) {
   test(`${tool}: the served price is agreed before anything is created`, async () => {
     const sent = (calls) => calls.filter((route) => route === create).length;
     const ACCEPT = { action: "accept", content: { confirm: true } };
@@ -218,7 +220,7 @@ for (const [tool, args, create, terms, unpriced] of PAID_CREATES) {
     const first = await call(tool, args);
     assert.equal(first.out.data.confirmation_required, true);
     for (const term of terms) assert.match(first.out.message, term);
-    assert.match(first.out.message, new RegExp(`call ${tool} again with the same arguments, (agreed_\\w+_usd: [\\d.]+(, )?)+ and confirm: true\\.$`));
+    assert.match(first.out.message, new RegExp(`call ${tool} again with the same arguments, (agreed_\\w+_usd: [\\d.]+(, )?)+(idempotency_key: "[^"]+")? and confirm: true\\.$`));
     assert.doesNotMatch(JSON.stringify(first.out), /aq1\./, "the quote token is not shown");
     assert.equal(sent(first.calls), 0);
 
@@ -235,10 +237,11 @@ for (const [tool, args, create, terms, unpriced] of PAID_CREATES) {
     }
 
     const unseen = await call(tool, { ...args, confirm: true });
-    assert.equal(unseen.out.message, first.out.message, "confirm: true alone, with no price from an earlier answer, is a first call");
+    assert.equal(unseen.out.message.replace(KEY, ""), first.out.message.replace(KEY, ""), "confirm: true alone, with no price from an earlier answer, is a first call");
     assert.equal(sent(unseen.calls), 0);
 
     const stated = Object.fromEntries([...first.out.message.matchAll(/(agreed_\w+_usd): ([\d.]+)/g)].map(([, name, amount]) => [name, Number(amount)]));
+    if (first.out.data.idempotency_key) args = { ...args, idempotency_key: first.out.data.idempotency_key };
     const agreed = await call(tool, { ...args, confirm: true, ...stated });
     assert.equal(sent(agreed.calls), 1);
     for (const [name, amount] of Object.entries(stated)) {
@@ -412,7 +415,7 @@ test("varity_redeploy says what the new run holds, from the app's served price",
     "POST /api/deployments/acme-app/redeploy": PRICES[CREATE],
     "GET /api/deployments/acme-app": [200, { deployment: { id: "d1", status: "live", resource_profile: { attached_resources: [] }, billing: { state: "active", fixed_monthly_cost_usd: 14 } } }],
   });
-  assert.match(out.message, /holds one month's maximum of its price from the account balance \(\$14\.00 for this app\)/);
+  assert.match(out.message, /holds one month's price from your balance for it \(\$14\.00\)/);
 });
 
 test("varity_redeploy asks first when the app stops: with an attached database, or when that is not known", async () => {
@@ -421,7 +424,7 @@ test("varity_redeploy asks first when the app stops: with an attached database, 
   const app = (...attached_resources) => [200, { deployment: { id: "d1", status: "live", runtime: "dynamic", resource_profile: { attached_resources }, billing: { state: "active", fixed_monthly_cost_usd: 14 } } }];
   const database = routes(app({ service: "postgres", size_gb: 10 }));
   const sent = ({ calls }) => calls.filter((route) => route === RESTART).length;
-  const STOPS = /^Restart acme-app\? Your app stops for a short time while it restarts\. Its data is kept\. While an app runs, Varity holds/;
+  const STOPS = /^Restart acme-app\? The app stops for a short time while it restarts\. It costs up to \$14\.00\/month, as now\. The app's data in postgres is kept\. Varity already holds/;
 
   const first = await call("varity_redeploy", { name: "acme-app" }, database);
   assert.equal(first.out.data.confirmation_required, true);
@@ -435,19 +438,19 @@ test("varity_redeploy asks first when the app stops: with an attached database, 
   assert.equal(sent(no), 0);
 
   const unread = await call("varity_redeploy", { name: "acme-app" }, routes([200, { deployment: { id: "d1", status: "live", runtime: "dynamic", resource_profile: null, billing: { state: "active", fixed_monthly_cost_usd: 14 } } }]));
-  assert.match(unread.out.message, /^Restart acme-app\? Your app may be unreachable for a short time/);
+  assert.match(unread.out.message, /^Restart acme-app\? The app may be away for a short time while it restarts\. .* If the app has a database, its data is kept\./);
   assert.equal(sent(unread), 0);
   assert.equal(sent(await call("varity_redeploy", { name: "acme-app" }, routes(app({ service: "redis", size_gb: 0 })))), 1, "nothing stops, nothing is asked");
 
   const site = await call("varity_deploy", REPO, routes([200, { deployment: { id: "d1", status: "live", runtime: "static", billing: { fixed_monthly_cost_usd: 1 } } }]));
-  assert.doesNotMatch(site.out.message, /unreachable|stops for a short time/, "a static site has no running copy to stop");
+  assert.doesNotMatch(site.out.message, /away|stops for a short time/, "a static site has no running copy to stop");
   const update = await call("varity_deploy", REPO, database);
-  assert.match(update.out.message, /Your app stops for a short time during the update\. It stores data in postgres: Varity refuses a new version that leaves out postgres, and the app stays as it is\. .* confirm_replace: true/);
+  assert.match(update.out.message, /may be away for a short time\. .* The app's data in postgres is kept: Varity refuses a new version without it, and the running version stays\. .* confirm_replace: true/);
   assert.doesNotMatch(update.out.message, /Redis/);
   const redis = await call("varity_deploy", REPO, routes(app({ service: "postgres", size_gb: 10 }, { service: "redis", size_gb: 0 })));
-  assert.match(redis.out.message, /leaves out postgres, and the app stays as it is\. It uses Redis, which this tool cannot name: the new version runs without it\. Use the Varity CLI or dashboard instead\./);
+  assert.match(redis.out.message, /running version stays\. The app uses Redis, which this tool cannot add: the new version runs without it\. To keep Redis, use the Varity CLI or dashboard\./);
   const unknown = await call("varity_deploy", REPO, routes([200, { deployment: { id: "d1", status: "live", runtime: "dynamic", resource_profile: null, billing: { fixed_monthly_cost_usd: 14 } } }]));
-  assert.match(unknown.out.message, /could not read whether it stores data in a database or object storage: if it does, Varity refuses a new version that leaves that out/);
+  assert.match(unknown.out.message, /could not read whether it has a database or storage: if it does, Varity refuses a new version without it/);
 });
 
 test("402: varity_redeploy asks when the restart changes the app's price, and confirm: true needs that price", async () => {
@@ -459,7 +462,7 @@ test("402: varity_redeploy asks when the restart changes the app's price, and co
   const sent = ({ calls }) => calls.filter((route) => route === RESTART).length;
   assert.equal(sent(await call("varity_redeploy", { name: "acme-app" }, app("700000000"))), 1, "the same price is not asked about");
   const first = await call("varity_redeploy", { name: "acme-app", confirm: true }, app("900000000"));
-  assert.match(first.out.message, /^Restart acme-app\? The restart changes its price: up to \$7\.00\/month now, up to \$9\.00\/month after it\. .* only the \$2\.00 difference is held.* agreed_monthly_max_usd: 9 and confirm: true\.$/);
+  assert.match(first.out.message, /^Restart acme-app\? .*It costs up to \$7\.00\/month now and up to \$9\.00\/month after this\. .* from your balance for it: \$9\.00, which is \$2\.00 more than now\..* agreed_monthly_max_usd: 9 and confirm: true\.$/);
   assert.equal(sent(first), 0);
   assert.equal(sent(await call("varity_redeploy", { name: "acme-app", confirm: true, agreed_monthly_max_usd: 9 }, app("900000000"))), 1);
 });

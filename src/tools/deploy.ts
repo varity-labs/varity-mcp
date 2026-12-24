@@ -11,10 +11,10 @@ import {
   type PublicDeployment,
 } from "../utils/public-api.js";
 import { acceptanceSummary, checkStatusAction, lifecycleAcceptance, startUnconfirmed } from "../utils/lifecycle-acceptance.js";
-import { agreedPlanInputs, askBeforePaying, confirmInput, confirmReplaceInput } from "../utils/ask-user.js";
+import { agreedPlanInputs, askBeforePaying, confirmInput, confirmReplaceInput, type Asked } from "../utils/ask-user.js";
 import { withProgress } from "../utils/progress.js";
 import type { CollectedFolder, PackedFolder } from "./pack.js";
-import { acceptedPrice, newAppQuestion, priceRefusal, readDeployPrice, replaceConsent, timed, type Consent, type DeployPrice } from "./deploy-price.js";
+import { acceptedPrice, newAppQuestion, priceRefusal, readDeployPrice, replaceQuestion, type Consent, type DeployPrice } from "./deploy-price.js";
 import { appLookupRefusal, deployPrivateCopy, locatorName, type FolderDeploy, type ToolResult } from "./deploy-private-copy.js";
 import {
   ARCHIVE_REFUSALS,
@@ -337,33 +337,35 @@ export async function liveApp(appName: string, folder = false): Promise<{ app: P
 }
 
 /**
- * Consent before anything is created or uploaded; null when the deploy may go
- * on. A live app asks to be replaced (`confirm_replace: true` agrees to nothing
- * else); any other name is a new app, which states its served price
- * (`confirm: true`). Both ask through `askBeforePaying`.
+ * What must be agreed to before this deploy sends anything, read now. A live
+ * app asks to be replaced (`confirm_replace: true` agrees to nothing else); any
+ * other name is a new app, which states its served price (`confirm: true`).
  */
-async function deployConsent(server: McpServer, appName: string, consent: Consent, folder = false) {
+async function deployQuestion(appName: string, consent: Consent, folder: boolean): Promise<Asked> {
+  consent.price = undefined;
   const live = await liveApp(appName, folder);
-  if (live && "content" in live) return live;
-  if (live) return consent.replaceAgreed ? null : replaceConsent(server, appName, live.app, consent);
-  if (consent.price) return null;
-  let price: DeployPrice;
+  if (live) return "content" in live ? live : replaceQuestion(appName, live.app, consent);
   try {
-    price = await readDeployPrice(consent.image, consent.volumeGb);
+    consent.price = await readDeployPrice(consent.image, consent.volumeGb);
   } catch (err) {
     return priceRefusal(err);
   }
-  const question = newAppQuestion(appName, price, consent.volumeGb);
-  const refusal = await timed(consent, () => askBeforePaying(server, {
-    tool: "varity_deploy", question, yes: "Yes, deploy it and start billing", confirm: consent.confirm,
+  const { largest_plan_monthly_max_usd: largest, app_monthly_max_usd: smallest, static_site_monthly_usd: site } = consent.price;
+  return {
+    tool: "varity_deploy", question: newAppQuestion(appName, consent.price, consent.volumeGb), yes: "Yes, deploy it and start billing", confirm: consent.confirm,
     prices: [
-      { amount: price.largest_plan_monthly_max_usd, agreed: consent.agreedMonthlyUsd, argument: "agreed_monthly_max_usd" },
-      { amount: price.app_monthly_max_usd, agreed: consent.agreedSmallestUsd, argument: "agreed_smallest_plan_usd" },
+      { amount: largest, agreed: consent.agreedMonthlyUsd, argument: "agreed_monthly_max_usd" },
+      { amount: smallest, agreed: consent.agreedSmallestUsd, argument: "agreed_smallest_plan_usd" },
+      ...(site === undefined ? [] : [{ amount: site, agreed: consent.agreedStaticSiteUsd, argument: "agreed_static_site_usd" as const }]),
     ],
-    data: { app_name: appName, live: false, price },
-  }));
-  if (!refusal) consent.price = price;
-  return refusal;
+    data: { app_name: appName, live: false, price: consent.price },
+  };
+}
+
+/** Consent before anything is created or uploaded; null when the deploy may go on. */
+async function deployConsent(server: McpServer, appName: string, consent: Consent, folder = false) {
+  const read = () => deployQuestion(appName, consent, folder);
+  return askBeforePaying(server, await read(), read, consent);
 }
 
 export function registerDeployTool(server: McpServer, localSource?: LocalSource): void {
@@ -430,8 +432,8 @@ export function registerDeployTool(server: McpServer, localSource?: LocalSource)
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     },
-    async ({ path, source, repo_url, app_name, image, port, volume_size, volume_path, confirm, agreed_monthly_max_usd, agreed_smallest_plan_usd, agreed_largest_plan_usd, confirm_replace }: {
-      path?: string; source?: "upload"; repo_url?: string; app_name?: string; image?: string; port?: number; volume_size?: number; volume_path?: string; confirm?: boolean; agreed_monthly_max_usd?: number; agreed_smallest_plan_usd?: number; agreed_largest_plan_usd?: number; confirm_replace?: boolean;
+    async ({ path, source, repo_url, app_name, image, port, volume_size, volume_path, confirm, agreed_monthly_max_usd, agreed_smallest_plan_usd, agreed_largest_plan_usd, agreed_static_site_usd, confirm_replace }: {
+      path?: string; source?: "upload"; repo_url?: string; app_name?: string; image?: string; port?: number; volume_size?: number; volume_path?: string; confirm?: boolean; agreed_monthly_max_usd?: number; agreed_smallest_plan_usd?: number; agreed_largest_plan_usd?: number; agreed_static_site_usd?: number; confirm_replace?: boolean;
     }) => {
       const startedAt = Date.now();
       if ([repo_url, image, source].filter(Boolean).length > 1) {
@@ -442,6 +444,7 @@ export function registerDeployTool(server: McpServer, localSource?: LocalSource)
       if (volume_path) volume.volume_path = volume_path;
       const consent: Consent = {
         confirm, confirmReplace: confirm_replace, agreedMonthlyUsd: agreed_monthly_max_usd, agreedSmallestUsd: agreed_smallest_plan_usd, agreedLargestPlanUsd: agreed_largest_plan_usd,
+        agreedStaticSiteUsd: agreed_static_site_usd,
         image: Boolean(image), volumeGb: volume_size, answerMs: 0,
       };
       let repoUrl = repo_url;
@@ -509,7 +512,7 @@ export function registerDeployTool(server: McpServer, localSource?: LocalSource)
                 volume,
                 why: "Varity cannot read this project's GitHub repository (it is private), so",
                 get startedAt() { return startedAt + consent.answerMs; },
-                // The price was agreed to above; only the app's live state is read again.
+                // Agreed to above: it is asked again only when the app or its price changed since.
                 consent: () => deployConsent(server, fallbackName, consent, true),
                 price: () => consent.price,
               },
