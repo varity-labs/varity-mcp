@@ -38,7 +38,9 @@ export const DEPLOYMENT_CARD_HTML = `<!doctype html>
 <div class="card">
   <h1 id="name">Loading deployment</h1>
   <p class="price" id="price"></p>
-  <ol id="steps"><li data-step="accepted">Accepted</li><li data-step="building">Building</li><li data-step="live">Live</li></ol>
+  <ol id="steps"><li data-step="accepted">Accepted</li><li data-step="building">Building</li><li data-step="deployed">Deployed</li></ol>
+  <p id="serving" aria-live="polite"></p>
+  <p id="volume"></p>
   <p class="failure" id="failure" hidden></p>
   <p class="url" id="url"></p>
   <button id="open" disabled>Open</button>
@@ -61,15 +63,39 @@ export const DEPLOYMENT_CARD_HTML = `<!doctype html>
     return new Promise(function (resolve, reject) { pending[id] = { resolve: resolve, reject: reject }; });
   }
   function text(id, value) { document.getElementById(id).textContent = value; }
-  var LIVE = { running: 1, live: 1, active: 1, deployed: 1 };
+  var DEPLOYED = { running: 1, live: 1, active: 1, deployed: 1 };
   var FAILED = { failed: 1, error: 1, deleted: 1 };
+  var revision = 0, expiry;
+  function showServing() {
+    clearTimeout(expiry);
+    var proof = current.serving_status;
+    if (current.status === "deleted" || current.status === "deleting") {
+      text("serving", current.status);
+      return;
+    }
+    var now = Date.now();
+    var until = proof && Date.parse(proof.expires_at);
+    if (!proof || !(Date.parse(proof.checked_at) <= now && now < until) ||
+        (proof.state !== "live" && proof.state !== "not_responding")) {
+      text("serving", "Unverified");
+      return;
+    }
+    text("serving", (proof.state === "live" ? "Live" : "Not responding") + " (checked " + proof.checked_at + ")");
+    expiry = setTimeout(showServing, Math.min(until - now, 2147483647));
+  }
+  function checkExpiry() { if (current) showServing(); }
+  window.addEventListener("pageshow", checkExpiry);
+  window.addEventListener("visibilitychange", checkExpiry);
   function render(card) {
     if (!card) return;
+    revision++;
     current = card;
+    showServing();
+    text("volume", card.own_volume ? "This app has its own volume. Restart and settings changes are unavailable." : "");
     text("name", card.app_name || card.id || "Deployment");
     text("price", card.monthly_price_usd ? "$" + card.monthly_price_usd + " per month" + (card.billing_model ? " (" + card.billing_model.replace(/_/g, " ") + ")" : "") : "Monthly price not served yet");
     var status = String(card.status || "accepted").toLowerCase();
-    var reached = LIVE[status] ? 3 : (FAILED[status] ? 0 : (status === "accepted" || status === "queued" ? 1 : 2));
+    var reached = DEPLOYED[status] ? 3 : (FAILED[status] ? 0 : (status === "accepted" || status === "queued" ? 1 : 2));
     var items = document.querySelectorAll("#steps li");
     for (var i = 0; i < items.length; i++) {
       items[i].className = FAILED[status] ? (i === 0 ? "done" : "failed") : (i < reached ? "done" : "");
@@ -77,7 +103,7 @@ export const DEPLOYMENT_CARD_HTML = `<!doctype html>
     var failure = document.getElementById("failure");
     failure.hidden = !card.failure && !FAILED[status];
     failure.textContent = card.failure || (FAILED[status] ? "Status: " + status : "");
-    text("url", card.url || "The URL appears once the deployment is live.");
+    text("url", card.url || "No URL available.");
     document.getElementById("open").disabled = !safeUrl(card.url);
     document.getElementById("refresh").disabled = !card.id;
   }
@@ -106,9 +132,10 @@ export const DEPLOYMENT_CARD_HTML = `<!doctype html>
   });
   document.getElementById("refresh").addEventListener("click", function () {
     if (!current || !current.id) return;
+    var started = ++revision;
     request("tools/call", { name: "varity_show_deployment", arguments: { deployment_id: current.id } }).then(function (result) {
-      if (result && !result.isError && result.structuredContent) render(result.structuredContent);
-    }).catch(function () { text("failure", "Refresh failed. Try again."); document.getElementById("failure").hidden = false; });
+      if (started === revision && result && !result.isError && result.structuredContent) render(result.structuredContent);
+    }).catch(function () { if (started !== revision) return; text("failure", "Refresh failed. Try again."); document.getElementById("failure").hidden = false; });
   });
   initId = nextId;
   request("ui/initialize", {

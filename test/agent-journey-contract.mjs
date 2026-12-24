@@ -545,7 +545,7 @@ test("J-7/J-20: status reports a failed latest run in plain words, codes in data
     [`/api/deployments/runs/${run}`]: [200, { public_status: "failed", outcome }],
   }, "varity_deploy_status", { deployment_id: id });
   assert.equal(out.data.deployment.run_status, "failed");
-  assert.equal(out.message, `Deployment ${id}: Varity could not accept this deploy as it is set up, so the app keeps running its previous release. It is still live at https://j2326-kuma-2021.varity.app.`);
+  assert.equal(out.message, `Deployment ${id}: Varity could not accept this deploy as it is set up, so the app retains its previous release. Serving: Unverified at https://j2326-kuma-2021.varity.app.`);
   assert.doesNotMatch(out.message, /configuration_rejected|in_place_resources_changed|check_configuration|expected_rejection/);
   assert.equal(out.data.outcome.diagnostic_code, "in_place_resources_changed");
 
@@ -553,7 +553,7 @@ test("J-7/J-20: status reports a failed latest run in plain words, codes in data
     [`/api/deployments/${id}`]: [200, { deployment: { id, status: "live", url: "https://a.varity.app", run_id: run, outcome: { classification: "succeeded", code: "deployment_succeeded" } } }],
     [`/api/deployments/runs/${run}`]: [200, { public_status: "live" }],
   }, "varity_deploy_status", { deployment_id: id });
-  assert.equal(healthy.out.message, `Deployment ${id}: live at https://a.varity.app`);
+  assert.equal(healthy.out.message, `Deployment ${id}: Unverified at https://a.varity.app`);
 });
 
 test("J-7: a failed run is reported from either signal, and a cancelled run is not called failed", async () => {
@@ -568,14 +568,14 @@ test("J-7: a failed run is reported from either signal, and a cancelled run is n
   // The run view is unreadable: the row's sealed classification alone says it failed.
   const unread = await status({ outcome: failedOutcome }, [502, { code: "deploy_status_unavailable" }]);
   assert.equal(unread.out.data.deployment.run_status, null);
-  assert.match(unread.out.message, /Varity could not accept this deploy as it is set up, so the app keeps running its previous release\./);
+  assert.match(unread.out.message, /Varity could not accept this deploy as it is set up, so the app retains its previous release\./);
 
   // The row carries no outcome: the run view's outcome names the failure.
   const fromRun = await status({}, [200, { public_status: "failed", outcome: failedOutcome }]);
-  assert.match(fromRun.out.message, /Varity could not accept this deploy as it is set up, so the app keeps running its previous release\./);
+  assert.match(fromRun.out.message, /Varity could not accept this deploy as it is set up, so the app retains its previous release\./);
 
   const cancelled = await status({ outcome: { classification: "cancelled", code: "deployment_cancelled" } }, [200, { public_status: "live" }]);
-  assert.match(cancelled.out.message, /The latest deploy was cancelled, so the app keeps running its previous release\./);
+  assert.match(cancelled.out.message, /The latest deploy was cancelled, so the app retains its previous release\./);
   assert.doesNotMatch(cancelled.out.message, /failed/);
 });
 
@@ -590,7 +590,7 @@ test("J-7: a deployment that itself failed says so, and the list names a failed 
   const list = await call({
     "/api/deployments": [200, { deployments: [{ id: "op-f", app_name: "app-f", status: "live", url: "https://app-f.varity.app", created_at: "2026-11-17T20:00:00Z", run_id: "run-f", outcome }] }],
   }, "varity_deploy_status");
-  assert.match(list.out.message, /Most recent: app-f \(https:\/\/app-f\.varity\.app\)\. The app started but did not respond, so the app keeps running its previous release\.$/);
+  assert.match(list.out.message, /Most recent: app-f \(Unverified at https:\/\/app-f\.varity\.app\)\. The app started but did not respond, so the app retains its previous release\.$/);
 });
 
 // ── 9. Journey 2.3.27 re-run rows ───────────────────────────────────────────

@@ -58,7 +58,7 @@ test("#111: deploying to a live app name returns confirmation_required and sends
   assert.equal(out.data.confirmation_required, true, JSON.stringify(out));
   assert.equal(out.data.sent, false);
   assert.equal(calls.filter((call) => call === "POST /api/deployments").length, 0, calls.join(", "));
-  assert.match(out.message, /already live/);
+  assert.match(out.message, /already exists/);
   assert.match(out.message, /confirm_replace: true/);
 });
 

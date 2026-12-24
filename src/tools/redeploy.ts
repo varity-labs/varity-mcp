@@ -1,3 +1,4 @@
+import { ownVolumeRefusal } from "../utils/serving-status.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { successResponse, errorResponse } from "../utils/responses.js";
 import { getDeployment, redeploy, VarityPublicApiError } from "../utils/public-api.js";
@@ -16,7 +17,7 @@ export async function redeployAccepted(
   return successResponse(
     { name, action: "redeploy", ...acceptance },
     acceptance.run_id
-      ? `Restart of the last release accepted for "${name}" on the same app URL (run ${acceptance.run_id}, status ${acceptance.public_status ?? "unobserved"}). Track its terminal outcome with varity_deploy_status. ${restartHold(billing)}`
+      ? `Restart of the last release accepted for "${name}" on the same app URL (run ${acceptance.run_id}, status ${acceptance.public_status === "live" ? "deployed" : acceptance.public_status ?? "unobserved"}). Track its terminal outcome with varity_deploy_status. ${restartHold(billing)}`
       : `The restart request for "${name}" returned no run. The terminal outcome is not proven; inspect varity_deploy_status before retrying.`
   );
 }
@@ -43,9 +44,11 @@ export function registerRedeployTool(server: McpServer): void {
     },
     async ({ name }) => {
       try {
+        const app = await getDeployment(name).catch(() => null);
+        if (app?.own_volume === true) return ownVolumeRefusal();
         const accepted = await redeploy(name);
         // What the new run holds comes from the app's served price; unread, the text names no amount.
-        const billing = await getDeployment(name).then((app) => app.billing, () => null);
+        const billing = app?.billing;
         return await redeployAccepted(name, accepted, billing);
       } catch (err) {
         if (err instanceof VarityPublicApiError && err.status === 404) {

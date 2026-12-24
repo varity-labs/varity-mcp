@@ -21,14 +21,15 @@ const { createVarityServer } = await import("../dist/server.js");
 const { DEPLOY_PRICE } = await import("./fixtures/priced-deploy.mjs");
 const { deployingProgress, plainDuration } = await import("../dist/tools/deploy-status.js");
 
-async function call(name, args, routes) {
+async function call(name, args, routes, calls = []) {
   const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();
   await createVarityServer().connect(serverSide);
   const client = new Client({ name: "copy", version: "1" });
   await client.connect(clientSide);
   const original = globalThis.fetch;
-  globalThis.fetch = async (url) => {
+  globalThis.fetch = async (url, init) => {
     const path = new URL(url).pathname;
+    calls.push([init.method, path]);
     const [status, body] = routes[path] ?? (path === "/api/pricing" ? DEPLOY_PRICE : undefined) ?? [404, { code: "not_found" }];
     return { ok: status >= 200 && status < 300, status, json: async () => body };
   };
@@ -83,7 +84,7 @@ test("J-17: the live message states how long it took", async () => {
       outcome: { classification: "succeeded", stage: "terminal", terminal_at: "2026-11-18T00:03:31Z" },
     }],
   });
-  assert.equal(out.message, "Deployment op-l: live at https://shop.varity.app. It took 22 seconds to go live.");
+  assert.equal(out.message, "Deployment op-l: Unverified at https://shop.varity.app. It took 22 seconds to deploy.");
 });
 
 test("J-17: the estimate is in plain words; the served note stays exact in data", async () => {
@@ -129,7 +130,7 @@ test("J-18: while deploying, the stage, time so far and what happens next", asyn
       execution_deadline_at: new Date(now + 475_000).toISOString(),
     }],
   });
-  assert.match(out.message, /^Deployment op-p: deploying \(URL not assigned yet\)\. Now finding a server for your app, 2 minutes \d+ seconds so far\. Next, Varity starts it and checks that it responds\. If it is not live by \d\d:\d\d UTC, Varity stops trying and reports why\.$/);
+  assert.match(out.message, /^Deployment op-p: deploying\. Serving: Unverified \(URL not assigned yet\)\. Now finding a server for your app, 2 minutes \d+ seconds so far\. Next, Varity starts it and checks that it responds\. If it is not live by \d\d:\d\d UTC, Varity stops trying and reports why\.$/);
   assert.equal(out.data.run_stage, "allocation");
 });
 
@@ -157,7 +158,7 @@ test("J-18: before any attempt (no progress block) only the elapsed time is said
     "/api/deployments/op-b": [200, { deployment: { id: "op-b", status: "deploying", run_id: "run-b" } }],
     "/api/deployments/runs/run-b": [200, { public_status: "deploying", stage: "build", accepted_at: new Date(Date.now() - 10_000).toISOString() }],
   });
-  assert.match(out.message, /^Deployment op-b: deploying \(URL not assigned yet\)\. \d+ seconds so far\.$/);
+  assert.match(out.message, /^Deployment op-b: deploying\. Serving: Unverified \(URL not assigned yet\)\. \d+ seconds so far\.$/);
   assert.equal("run_stage" in out.data, false);
 });
 
@@ -205,4 +206,53 @@ test("J-20: each failed state leads with plain words, never raw codes or 'URL no
     "/api/deployments": [200, { deployments: [{ id: "op-z", app_name: "z", status: "failed", created_at: "2026-11-18T00:00:00Z", run_id: "run-z", outcome: states[0][0] }] }],
   });
   assert.match(list.message, /Most recent: z \(failed\)\. The build failed, so the app is not online\.$/);
+});
+
+test("own-volume preflight refuses confirmed settings, restart and replacement without a write", async () => {
+  for (const [tool, args] of [
+    ["varity_redeploy", { name: "shop" }],
+    ["varity_set_env", { deployment: "shop", path: "/tmp", keys: ["API_KEY"], confirm: true }],
+    ["varity_deploy", { repo_url: "https://github.com/acme/shop", app_name: "shop", confirm_replace: true }],
+  ]) {
+    const calls = [];
+    const out = await call(tool, args, {
+      "/api/deployments/shop": [200, { deployment: { id: "shop", status: "live", own_volume: true } }],
+    }, calls);
+    assert.equal(out.error?.code, "OWN_VOLUME_UNSUPPORTED", JSON.stringify(out));
+    assert.deepEqual(calls, [["GET", "/api/deployments/shop"]]);
+  }
+});
+
+test("serving evidence is independent of the latest run and expires or retires", async () => {
+  const now = Date.now();
+  const proof = { state: "live", checked_at: new Date(now - 1000).toISOString(), expires_at: new Date(now + 60000).toISOString() };
+  for (const [serving_status, run, label] of [
+    [proof, { public_status: "failed" }, "Live (checked " + proof.checked_at + ")"],
+    [proof, { public_status: "failed", serving_status: { ...proof, state: "not_responding" } }, "Not responding (checked " + proof.checked_at + ")"],
+    [proof, { public_status: "deleting" }, "deleting"],
+    [{ ...proof, checked_at: "invalid" }, {}, "Unverified"],
+    [{ ...proof, expires_at: new Date(now).toISOString() }, {}, "Unverified"],
+    [{ ...proof, checked_at: proof.expires_at }, {}, "Unverified"],
+  ]) {
+    const out = await call("varity_deploy_status", { deployment_id: "shop" }, {
+      "/api/deployments/shop": [200, { deployment: { id: "shop", status: "live", serving_status, run_id: "r1" } }],
+      "/api/deployments/runs/r1": [200, run],
+    });
+    assert.ok(out.message.includes(label), out.message);
+    if (run.public_status === "failed") assert.match(out.message, /previous release/);
+  }
+});
+
+test("the machine can still be deleting after billing stops", async () => {
+  const machine_id = "0b0c7a8e-4d4f-4b6a-9e53-3f1a2b3c4d5e";
+  const out = await call("varity_machines_delete", { machine_id }, {
+    ["/api/machines/" + machine_id]: [200, {
+      machine_id, operation: {}, billing: { state: "stopped" },
+      lifecycle: { operation: "delete_deployment", status: "running" },
+    }],
+  });
+  assert.equal(out.data.billing_stopped, true);
+  assert.match(out.message, /delete operation running/i);
+  assert.match(out.message, /access unverified/i);
+  assert.doesNotMatch(out.message, /deleted/i);
 });

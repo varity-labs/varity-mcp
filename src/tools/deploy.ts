@@ -1,3 +1,4 @@
+import { ownVolumeRefusal, servingStatus, servingLabel } from "../utils/serving-status.js";
 import { z } from "zod";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { successResponse, errorResponse } from "../utils/responses.js";
@@ -302,11 +303,12 @@ function folderName(folder: string): string {
 async function replaceConsent(appName: string, folder: boolean) {
   try {
     const existing = await getDeployment(appName);
-    const live = !existing.deleted_at && existing.status !== "deleting" && existing.status !== "deleted";
-    if (!live) return null;
+    if (existing.deleted_at || existing.status === "deleting" || existing.status === "deleted") return null;
+    if (existing.own_volume === true) return ownVolumeRefusal();
+    const proof = servingStatus(existing);
     return successResponse(
-      { confirmation_required: true, app_name: appName, live: true, sent: false },
-      `An app named ${appName} is already live at ${existing.public_url ?? existing.url ?? "its current address"}. ` +
+      { confirmation_required: true, app_name: appName, live: proof.state === "live", serving_status: proof, sent: false },
+      `An app named ${appName} already exists at ${existing.public_url ?? existing.url ?? "its current address"}. Serving: ${servingLabel(proof)}. ` +
         `Deploying replaces its current code and starts a new run at the same price, unless the new code needs another plan. ${restartHold(existing.billing)} ` +
         "Nothing has been sent yet. Call varity_deploy again with confirm_replace: true to update it, or pass a different app_name."
     );
@@ -322,7 +324,7 @@ async function replaceConsent(appName: string, folder: boolean) {
     }
     return errorResponse(
       "DEPLOY_LOOKUP_FAILED",
-      "Varity could not check whether an app with this name is already live, so nothing was deployed or charged.",
+      "Varity could not check whether an app with this name already exists, so nothing was deployed or charged.",
       "Retry the deploy. If it keeps failing, check varity_deploy_status or try again shortly."
     );
   }
@@ -343,10 +345,8 @@ interface Consent {
 }
 
 /**
- * Consent before anything is created or uploaded; null when the deploy may go
- * on. A live app asks to be replaced, answered by `confirm_replace: true`,
- * which agrees to nothing else. Any other name is a new app: it states its
- * served price and asks (`askBeforePaying`).
+ * Ask before create or upload. Replace consent uses `confirm_replace: true`,
+ * which does not cover the price of a new app (`askBeforePaying`).
  */
 async function deployConsent(server: McpServer, appName: string, consent: Consent, folder = false) {
   const live = await replaceConsent(appName, folder);
@@ -424,7 +424,7 @@ export function registerDeployTool(server: McpServer, localSource?: LocalSource)
           .int()
           .optional()
           .describe(
-            "Persistent volume size in GB for the app container (survives restart/redeploy). " +
+            "Persistent volume size in GB for the app container (prevents restarts and settings changes). " +
             "Use for stateful apps (databases, n8n, Ghost, etc.). Requires volume_path."
           ),
         volume_path: z

@@ -133,7 +133,9 @@ test("a client with a dialog is asked the price whatever the call confirms, and 
   assert.equal(creates(mistyped.calls), 0);
   const live = { "GET /api/deployments/acme-app": [200, { deployment: { id: "d1", status: "live", billing: { fixed_monthly_cost_usd: 14 } } }] };
   const unasked = await call("varity_deploy", { ...REPO, confirm: true }, live);
-  assert.equal(unasked.out.data.live, true, "agreeing to a price is not agreeing to replace a live app");
+  assert.equal(unasked.out.data.live, false);
+  assert.equal(unasked.out.data.serving_status.state, "unverified");
+  assert.equal(unasked.out.data.confirmation_required, true, "agreeing to a price is not agreeing to replace a live app");
   assert.match(unasked.out.message, /\$14\.00 for this app/);
   assert.equal(creates(unasked.calls), 0);
 });

@@ -38,6 +38,7 @@ test("acceptance reads public_status and outcome from the run view", async () =>
     assert.deepEqual(await lifecycleAcceptance({ run_id: RUN_ID, status: "deploying" }), {
       run_id: RUN_ID,
       public_status: "failed",
+      serving_status: { state: "unverified", checked_at: null, expires_at: null },
       outcome,
     });
     assert.equal(stub.calls[0].url, `https://gw.test/api/deployments/runs/${RUN_ID}`);

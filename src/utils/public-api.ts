@@ -281,8 +281,6 @@ async function withBillingCopy(err: VarityPublicApiError): Promise<VarityPublicA
 /**
  * A served action that names a raw HTTP route (`GET /api/...`) is an
  * instruction an MCP agent cannot follow: the agent calls tools, not routes.
- * Such an action is dropped so the calling tool's own tool-naming action is
- * used instead (journey D 2026-10-20, step 7/M3).
  */
 const RAW_ROUTE = /\b(?:GET|POST|PATCH|PUT|DELETE)\s+\/api\//;
 function agentAction(action: string | undefined): string | undefined {
@@ -290,6 +288,8 @@ function agentAction(action: string | undefined): string | undefined {
 }
 
 export interface PublicDeployment {
+  serving_status?: import("./serving-status.js").ServingStatus;
+  own_volume?: boolean;
   /** The served row id: the operation id until the app is live, then its registry id. */
   id: string;
   /** The durable operation id, stable for the deployment's whole life (null on legacy rows). */

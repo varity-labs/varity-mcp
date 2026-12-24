@@ -97,6 +97,7 @@ test("varity_show_deployment returns the served card fields as structured conten
       id: "op_1",
       app_name: "shop",
       status: "running",
+      serving_status: { state: "unverified", checked_at: null, expires_at: null },
       url: "https://shop.varity.app",
       monthly_price_usd: "7.00",
       billing_model: "fixed_monthly",
@@ -122,7 +123,7 @@ test("the stdio toolset does not gain the card", async () => {
 const vm = await import("node:vm");
 const { DEPLOYMENT_CARD_HTML } = await import("../dist/apps/deployment-card-html.js");
 
-function cardFrame() {
+function cardFrame(clock) {
   const sent = [];
   const parent = { postMessage: (message, target) => sent.push({ message, target }) };
   const elements = new Map();
@@ -138,7 +139,7 @@ function cardFrame() {
   const window = { parent, addEventListener: (type, fn) => { if (type === "message") windowListeners.push(fn); } };
   const document = { getElementById: element, querySelectorAll: () => [] };
   const script = DEPLOYMENT_CARD_HTML.match(/<script>([\s\S]*)<\/script>/)[1];
-  vm.runInNewContext(script, { window, document, URL, Promise, JSON, String });
+  vm.runInNewContext(script, { window, document, URL, Promise, JSON, String, setTimeout, clearTimeout, ...clock });
   const dispatch = (data, { source = parent, origin = "https://host.example" } = {}) =>
     windowListeners.forEach((fn) => fn({ data, source, origin }));
   const flush = () => new Promise((resolve) => setImmediate(resolve));
@@ -150,8 +151,8 @@ const CARD_RESULT = (url) => ({
   params: { structuredContent: { id: "op_1", app_name: "shop", status: "running", url, monthly_price_usd: "7.00", billing_model: "fixed_monthly", failure: null } },
 });
 
-async function initialized(origin = "https://host.example") {
-  const frame = cardFrame();
+async function initialized(origin = "https://host.example", clock) {
+  const frame = cardFrame(clock);
   const init = frame.sent[0].message;
   assert.equal(init.method, "ui/initialize");
   assert.equal(frame.sent[0].target, "*", "the host origin is unknown before it answers");
@@ -235,4 +236,28 @@ test("varity_show_deployment states the run view's failure reason like varity_de
   } finally {
     globalThis.fetch = original;
   }
+});
+
+test("card expires serving proof and ignores a refresh overtaken by deletion", async () => {
+  let now = Date.now(), expire;
+  const frame = await initialized(undefined, {
+    Date: { now: () => now, parse: Date.parse },
+    setTimeout: (callback, delay) => { expire = () => { now += delay; callback(); }; },
+  });
+  const result = CARD_RESULT("https://shop.varity.app");
+  const card = result.params.structuredContent;
+  card.status = "live";
+  frame.dispatch(result);
+  assert.equal(frame.element("serving").textContent, "Unverified");
+  card.serving_status = { state: "live", checked_at: new Date(now).toISOString(), expires_at: new Date(now + 60000).toISOString() };
+  frame.dispatch(result);
+  assert.match(frame.element("serving").textContent, /^Live/);
+  expire();
+  assert.equal(frame.element("serving").textContent, "Unverified");
+  frame.element("refresh").click();
+  const id = frame.sent.at(-1).message.id;
+  frame.dispatch({ ...result, params: { structuredContent: { ...card, status: "deleting", url: null } } });
+  frame.dispatch({ jsonrpc: "2.0", id, result: { structuredContent: card } });
+  await frame.flush();
+  assert.equal(frame.element("open").disabled, true);
 });

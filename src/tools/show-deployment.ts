@@ -3,7 +3,7 @@ import { registerAppTool } from "@modelcontextprotocol/ext-apps/server";
 import { DEPLOYMENT_CARD_URI } from "../apps/deployment-card.js";
 import { errorResponse, successResponse } from "../utils/responses.js";
 import { getDeployment, VarityPublicApiError } from "../utils/public-api.js";
-import { latestRunFailure, normalizeDeployment, readRun } from "./deploy-status.js";
+import { applyRun, latestRunFailure, normalizeDeployment, readRun, servingState } from "./deploy-status.js";
 import { deploymentRef } from "../utils/deployment-ref.js";
 
 /**
@@ -20,7 +20,7 @@ export function registerShowDeploymentTool(server: McpServer): void {
     {
       title: "Show Deployment Card",
       description:
-        "Show a deployment as a card with its monthly price, status steps and live URL. " +
+        "Show a deployment as a card with its monthly price, status steps and URL. " +
         "Call it after varity_deploy or varity_deploy_template with the returned id, or for any deployment the user asks to see.",
       inputSchema: {
         deployment_id: deploymentRef()
@@ -34,7 +34,7 @@ export function registerShowDeploymentTool(server: McpServer): void {
         const deployment = normalizeDeployment(await getDeployment(deployment_id));
         // The same failure reason varity_deploy_status gives: the row outcome, else the run view's.
         const run = await readRun(deployment.run_id);
-        deployment.run_status = run.status;
+        applyRun(deployment, run);
         const billing = deployment.billing ?? {};
         const served = (value: unknown) =>
           typeof value === "string" && value ? value : typeof value === "number" ? String(value) : null;
@@ -42,14 +42,15 @@ export function registerShowDeploymentTool(server: McpServer): void {
           id: deployment.id,
           app_name: deployment.appName,
           status: deployment.status,
-          url: deployment.status === "deleted" ? null : deployment.url ?? null,
+          serving_status: deployment.serving_status,
+          ...(typeof deployment.own_volume === "boolean" ? { own_volume: deployment.own_volume } : {}),
+          url: deployment.status === "deleted" || deployment.status === "deleting" ? null : deployment.url ?? null,
           monthly_price_usd: served(billing.fixed_monthly_cost_usd),
           billing_model: served(billing.billing_model),
           failure: latestRunFailure(deployment, run.outcome),
         };
-        const where = card.url ? ` at ${card.url}` : "";
         return {
-          ...successResponse(card, `Deployment ${card.id}: ${card.status}${where}${card.failure ? `; ${card.failure}` : ""}`),
+          ...successResponse(card, `Deployment ${card.id}: ${servingState(deployment)}${card.failure ? `; ${card.failure}` : ""}`),
           structuredContent: card,
         };
       } catch (err) {

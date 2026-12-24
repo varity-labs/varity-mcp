@@ -1,3 +1,4 @@
+import { servingStatus, servingLabel, type ServingStatus } from "./serving-status.js";
 import { getRun, type PublicRunAcceptance, type VarityPublicApiError } from "./public-api.js";
 
 /**
@@ -16,6 +17,7 @@ export interface LifecycleAcceptance {
   run_id: string | null;
   public_status: string | null;
   outcome: unknown;
+  serving_status?: ServingStatus;
 }
 
 /**
@@ -35,6 +37,7 @@ export async function lifecycleAcceptance(
       run_id: runId,
       public_status: typeof run.public_status === "string" ? run.public_status : null,
       outcome: run.outcome ?? null,
+      serving_status: servingStatus({ status: String(run.public_status), serving_status: run.serving_status }),
     };
   } catch {
     return { run_id: runId, public_status: null, outcome: null };
@@ -50,7 +53,8 @@ export function acceptanceSummary(subject: string, id: unknown, acceptance: Life
   if (!acceptance.run_id) {
     return `${subject} returned no run. A live deployment is not yet proven; inspect varity_deploy_status before reporting completion.`;
   }
-  return `${subject} accepted (id ${id ?? "unassigned"}, run ${acceptance.run_id}, status ${acceptance.public_status ?? "unobserved"}). ` +
+  const state = acceptance.public_status === "live" ? "deployed, serving: " + servingLabel(servingStatus(acceptance)) : acceptance.public_status;
+  return `${subject} accepted (id ${id ?? "unassigned"}, run ${acceptance.run_id}, status ${state ?? "unobserved"}). ` +
     "Track its terminal outcome with varity_deploy_status using this id; status returns the same id.";
 }
 
