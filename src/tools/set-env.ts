@@ -1,3 +1,4 @@
+import { ownVolumeRefusal, servingStatus, servingLabel } from "../utils/serving-status.js";
 import { z } from "zod";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { errorResponse, successResponse } from "../utils/responses.js";
@@ -29,6 +30,7 @@ export async function setEnv(
   let note = restartNote(null);
   try {
     const app = await getDeployment(deployment);
+    if (app.own_volume === true) return ownVolumeRefusal();
     note = restartNote(app.billing);
     if (app.runtime === "static") {
       return errorResponse(
@@ -75,7 +77,8 @@ async function sendEnv(deployment: string, env: Record<string, string>, keys: st
     if (err instanceof VarityPublicApiError && (err.code === "VARITY_API_UNREACHABLE" || (err.status ?? 0) >= 500)) {
       let state = "unknown";
       try {
-        state = (await getDeployment(deployment)).status ?? "unknown";
+        const app = await getDeployment(deployment);
+        state = app.status === "live" ? servingLabel(servingStatus(app)) : app.status ?? "unknown";
       } catch {
         // The status read is best effort; the message below still says not to resend.
       }

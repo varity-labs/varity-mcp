@@ -14,7 +14,7 @@ export function registerDeploymentCard(server: McpServer): void {
     "Varity deployment card",
     DEPLOYMENT_CARD_URI,
     {
-      description: "Shows a deployment's monthly price, status steps and live URL.",
+      description: "Shows a deployment's monthly price, status steps and URL.",
       _meta: { ui: CARD_UI },
     },
     async () => ({

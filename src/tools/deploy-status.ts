@@ -1,3 +1,4 @@
+import { servingLabel, servingStatus, type ServingStatus } from "../utils/serving-status.js";
 import { z } from "zod";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { successResponse, errorResponse } from "../utils/responses.js";
@@ -21,6 +22,8 @@ interface DeploymentRecord {
   /** Absent until the owner assigns one; never a placeholder string. */
   url?: string;
   status: string;
+  serving_status: ServingStatus;
+  own_volume?: boolean | null;
   timestamp: string;
   name: string;
   appName: string;
@@ -30,6 +33,7 @@ interface DeploymentRecord {
   run_id: string | null;
   outcome: unknown;
   /** That run's `public_status`; single-deployment reads only, `null` = unobserved. */
+  no_active_release?: boolean;
   run_status?: string | null;
   http_probe?: HttpProbe;
 }
@@ -85,9 +89,11 @@ function urlRetired(deployment: DeploymentRecord): boolean {
 }
 
 /** The status and where it serves. */
-function servingState(deployment: DeploymentRecord): string {
+export function servingState(deployment: DeploymentRecord): string {
+  if (deployment.status === "deleted") return "Delete operation succeeded. Access unverified";
   if (urlRetired(deployment)) return deployment.status;
-  return `${deployment.status}${deployment.url ? ` at ${deployment.url}` : ` (${URL_PENDING})`}`;
+  const stage = ["live", "running", "active", "deployed"].includes(deployment.status) ? "" : deployment.status + ". Serving: ";
+  return `${stage}${servingLabel(deployment.serving_status)}${deployment.url ? ` at ${deployment.url}` : ` (${deployment.no_active_release ? "No active release" : URL_PENDING})`}`;
 }
 
 /** "22 seconds", "3 minutes 5 seconds": elapsed time in plain words. */
@@ -114,7 +120,7 @@ const STAGE_WORDS: Readonly<Record<string, { now: string; next: string }>> = {
   allocation: { now: "finding a server for your app", next: "Varity starts it and checks that it responds" },
   health: { now: "starting your app on a server and checking that it responds", next: "it gets its web address" },
   access: { now: "setting up access", next: "it gets its web address" },
-  route: { now: "giving your app its web address", next: "it is live" },
+  route: { now: "giving your app its web address", next: "deployment completes" },
 };
 
 function timeOf(value: unknown): number | null {
@@ -152,7 +158,7 @@ export function timeToLive(run: RunView): string | null {
   const outcome = (run.outcome && typeof run.outcome === "object" ? run.outcome : {}) as Record<string, unknown>;
   const ended = timeOf(outcome.terminal_at);
   if (started === null || ended === null || ended < started) return null;
-  return `It took ${plainDuration(ended - started)} to go live.`;
+  return `It took ${plainDuration(ended - started)} to deploy.`;
 }
 
 /** Build error lines the MCP passes on: the last few, redacted again locally. */
@@ -203,7 +209,8 @@ export function truthfulBilling(billing: Record<string, unknown> | null | undefi
 
 export function normalizeDeployment(item: ServedDeployment): DeploymentRecord {
   const name = item.subdomain ?? item.app_name ?? item.appName ?? item.id;
-  const url = item.url ?? item.public_url;
+  const retired = item.deleted_at || item.status === "deleted" || item.status === "deleting";
+  const url = retired ? undefined : item.url ?? item.public_url;
   return {
     // `varity_deploy` returns the operation id; the row id switches from it to
     // a registry id at go-live (journey D F6). Both resolve as input.
@@ -212,7 +219,9 @@ export function normalizeDeployment(item: ServedDeployment): DeploymentRecord {
     appName: item.appName ?? item.app_name ?? name,
     ...(item.runtime ? { runtime: item.runtime } : {}),
     ...(url ? { url } : {}),
-    status: item.status ?? "unknown",
+    status: item.deleted_at ? "deleted" : item.status ?? "unknown",
+    serving_status: servingStatus(item),
+    own_volume: item.own_volume,
     timestamp: item.createdAt ?? item.created_at ?? "unknown",
     billing: truthfulBilling(item.billing),
     run_id: item.run_id ?? null,
@@ -222,6 +231,9 @@ export function normalizeDeployment(item: ServedDeployment): DeploymentRecord {
 
 /** The run fields the status summary reads; `null` = unobserved. */
 export interface RunView {
+  active_release_id?: string | null;
+  url?: string | null;
+  serving_status?: ServingStatus;
   status: string | null;
   outcome: unknown;
   stage?: string | null;
@@ -246,6 +258,9 @@ export async function readRun(runId: string | null): Promise<RunView> {
     const progress = record(run.progress);
     return {
       status: text(run.public_status),
+      active_release_id: run.active_release_id === null ? null : text(run.active_release_id) ?? undefined,
+      url: text(run.url) ?? text(run.public_url),
+      ...(run.serving_status !== undefined ? { serving_status: servingStatus(run) } : {}),
       outcome: run.outcome ?? null,
       // `progress` (absent before any attempt) is the user-facing progress
       // block; the run's top-level `stage` has a different meaning and is not read.
@@ -257,6 +272,32 @@ export async function readRun(runId: string | null): Promise<RunView> {
   } catch {
     return { status: null, outcome: null };
   }
+}
+
+/** A later run read can retire a previously observed release. */
+export function applyRun(deployment: DeploymentRecord, run: RunView): void {
+  deployment.run_status = run.status;
+  if (deployment.status !== "deleted" && (run.status === "deleting" || run.status === "deleted")) {
+    deployment.status = run.status;
+    delete deployment.url;
+  } else if (deployment.status === "deploying" && (run.status === "live" || run.status === "failed")) {
+    // The operation may finish between reads. A failed replacement retains the older release.
+    const retained = run.status === "failed" && run.active_release_id;
+    deployment.status = retained ? "live" : run.status;
+    // A new release cannot inherit the prior release's serving check.
+    if (!retained && !run.serving_status) deployment.serving_status = servingStatus({});
+    if (deployment.status === "failed") delete deployment.url;
+    else if (run.url) deployment.url = run.url;
+    deployment.outcome = run.outcome;
+  }
+  if (run.serving_status) deployment.serving_status = run.serving_status;
+  // A retired create still reports success. Missing legacy fields prove nothing.
+  if (run.active_release_id === null && !run.url) {
+    deployment.no_active_release = true;
+    delete deployment.url;
+    deployment.serving_status = servingStatus({});
+  }
+  deployment.serving_status = servingStatus(deployment);
 }
 
 async function readDeployments(): Promise<DeploymentRecord[]> {
@@ -290,9 +331,9 @@ export function latestRunFailure(deployment: DeploymentRecord, runOutcome: unkno
           : classification === "user_workload_failure" ? "The app started but did not respond"
             : classification === "expected_rejection" ? "Varity could not accept this deploy as it is set up"
               : "The latest deploy failed";
-  const result = deployment.status === "live"
-    ? "so the app keeps running its previous release."
-    : "so the app is not online.";
+  const result = deployment.status === "failed"
+    ? "so the app is not online."
+    : deployment.status === "live" ? "so the app retains its previous release." : "so this run did not deploy.";
   return `${why}, ${result}${onVarity ? " This was on Varity's side, so trying again is fine." : ""}${billing ? ` ${billing.action}` : ""}`;
 }
 
@@ -318,12 +359,13 @@ export function registerDeployStatusTool(server: McpServer, options: { probe: bo
       description:
         "List deployments or get status of a specific deployment. " +
         "Shows the owner-scoped fields returned by the Varity public interface, including URL, status, runtime when available, and creation time. " +
+        "Use serving_status for availability. A live lifecycle status only records deployment success. " +
         (options.probe
           ? "A separate HTTP probe records reachability without overwriting the owner's lifecycle status; authenticated, POST-only, or transiently unavailable apps may return a non-2xx probe. "
-          : "Liveness is the platform's served status. ") +
+          : "") +
         "Use this when a developer asks about their deployments, wants to check status, " +
         "or needs to find a deployment URL. For one deployment it also says, in plain words, the current stage and time " +
-        "so far while deploying, how long it took once live, and, when a build failed, the last lines of the build error " +
+        "so far while deploying, how long it took to deploy, and, when a build failed, the last lines of the build error " +
         "(build_error.lines) so the cause can be fixed in the code.",
       inputSchema: {
         deployment_id: deploymentRef()
@@ -355,14 +397,15 @@ export function registerDeployStatusTool(server: McpServer, options: { probe: bo
         if (deployment_id) {
           const deployment = normalizeDeployment(await getDeployment(deployment_id));
           const run = await readRun(deployment.run_id);
-          deployment.run_status = run.status;
+          applyRun(deployment, run);
           await probe([deployment]);
 
-          const state = servingState(deployment);
           const failure = latestRunFailure(deployment, run.outcome);
           const buildError = failure && run.status === "failed" ? await readBuildError(deployment.run_id) : null;
+          deployment.serving_status = servingStatus(deployment);
+          const state = servingState(deployment);
           let message = failure
-            ? `Deployment ${deployment.id}: ${failure}${deployment.status === "live" && deployment.url ? ` It is still live at ${deployment.url}.` : ""}`
+            ? `Deployment ${deployment.id}: ${failure}${urlRetired(deployment) ? "" : ` Serving: ${state}.`}`
             : `Deployment ${deployment.id}: ${state}`;
           // A run that never served may have had an amount set aside; the platform releases it
           // (instantly once the billing release ships, else by its periodic sweep).
@@ -411,6 +454,7 @@ export function registerDeployStatusTool(server: McpServer, options: { probe: bo
         const hasMore = deployments.length > maxResults;
 
         await probe(limited);
+        for (const deployment of limited) deployment.serving_status = servingStatus(deployment);
         const recentFailure = latestRunFailure(limited[0]!);
 
         return successResponse(
@@ -425,11 +469,11 @@ export function registerDeployStatusTool(server: McpServer, options: { probe: bo
               ? { pagination_note: `Showing ${limited.length} of ${deployments.length}. Increase "limit" to see more.` }
               : {}),
           },
-          `Found ${deployments.length} deployment(s). Most recent: ${limited[0]!.name} (${urlRetired(limited[0]!) ? limited[0]!.status : limited[0]!.url ?? URL_PENDING})` +
+          `Found ${deployments.length} deployment(s). Most recent: ${limited[0]!.name} (${servingState(limited[0]!)})` +
             (recentFailure ? `. ${recentFailure}` : "")
         );
       } catch (err) {
-        return apiFailure(err, "Run varity_login, then retry varity_deploy_status.");
+        return apiFailure(err, "Check the deployment id and account, then retry varity_deploy_status.");
       }
     }
   );

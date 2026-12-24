@@ -165,7 +165,7 @@ test("VM-LIST: by default only machines still billing are listed, with a count o
   ]);
   assert.equal(out.data.total_count, 303);
   assert.equal(out.data.not_listed_count, 300);
-  assert.match(out.message, /^3 machine\(s\) running or billing\. 300 more with billing stopped are not listed; set include_stopped to list them\.$/);
+  assert.match(out.message, /^3 machine\(s\) listed\. 300 more with billing stopped are not listed; set include_stopped to list them\.$/);
   assert.ok(size < 20_000, `output ${size} chars`);
 });
 
@@ -308,9 +308,9 @@ test("r3/M1: server instructions: stdio routes the local folder to varity_deploy
     await client.close();
   }
   assert.equal(texts.stdio,
-    "Varity deploys the folder the user is working in: call varity_deploy with path set to the absolute project folder. " +
+    "To deploy the current folder, call varity_deploy with its absolute path. " +
     "Varity packs it (honouring .gitignore, keeping secret files on this computer), keeps a private copy and builds it; " +
-    "then call varity_deploy_status with the returned id until it is live. Connect with varity_login; never ask for a key in chat. " +
+    "poll varity_deploy_status by id until run_status is terminal. Report serving_status separately. Connect with varity_login; never ask for a key in chat. " +
     `If varity_deploy answers UPLOAD_UNAVAILABLE, offer Varity's Chat and Build: ${CHAT_AND_BUILD}`);
   assert.match(texts.remote, /varity_deploy \(public repo_url or image\)/);
   assert.match(texts.remote, /Never ask the user for a key in chat\./);
@@ -363,4 +363,28 @@ test("S5/PLUGIN-PRIV: no tool text, instruction, README line or src string claim
   }
   const overclaims = texts.filter(([, text]) => OVERCLAIM.test(text)).map(([where, text]) => `${where}: ${text.match(OVERCLAIM)[0]}`);
   assert.deepEqual(overclaims, []);
+});
+
+test("a replay keeps its deletion status even when a different delete is running", async () => {
+  const machine_id = "0b0c7a8e-4d4f-4b6a-9e53-3f1a2b3c4d5e";
+  for (const [status, detail] of [
+    ["failed", [404, {}]],
+    ["accepted", [200, { lifecycle: { operation: "delete_deployment", operation_id: "another", status: "running" } }]],
+    ["succeeded", [200, { lifecycle: { operation: "delete_deployment", operation_id: "original", status: "running" } }]],
+  ]) {
+    const { out } = await call("varity_machines_delete", { machine_id }, {
+      ["DELETE /api/machines/" + machine_id]: [202, { replayed: true, operation: { operation_id: "original", status } }],
+      ["GET /api/machines/" + machine_id]: detail,
+    });
+    assert.equal(out.data.delete_status, status);
+    assert.ok(out.message.includes("operation " + status));
+  }
+});
+
+test("unknown billing never implies that a machine is running", async () => {
+  const { out } = await call("varity_machines_list", {}, {
+    "GET /api/machines": [200, { machines: [{ machine_id: "unknown" }], inventory_status: "partial" }],
+  });
+  assert.doesNotMatch(out.message, /running or billing/);
+  assert.match(out.data.machines[0], /billing unobserved/);
 });

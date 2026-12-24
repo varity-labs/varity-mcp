@@ -380,7 +380,6 @@ function sameRepository(url: string, fullName: string): boolean {
 }
 
 const NOT_STARTED = "Varity saved this folder, but the update was not started: ";
-const LIVE_APP_KEPT = "The live app was not changed.";
 
 /**
  * The gateway may have accepted the update: a network failure, a 500, the 503 that says deploy-api
@@ -403,8 +402,8 @@ function unconfirmed(err: unknown, appName: string): ToolResult {
   );
 }
 
-/** Refusals after which the live app keeps running unchanged (gateway source-revision route). */
-const LIVE_APP_REFUSALS = new Set(["source_revision_unavailable", "source_revision_refused", "runtime_not_started", "source_revision_unsupported", "deployment_not_found"]);
+/** Refusals that do not establish whether an app is serving (gateway source-revision route). */
+const REVISION_REFUSALS = new Set(["source_revision_unavailable", "source_revision_refused", "runtime_not_started", "source_revision_unsupported", "deployment_not_found"]);
 
 /** A source revision the gateway refused (never an ambiguous answer): no create follows. */
 function revisionRefused(err: VarityPublicApiError, appName: string): ToolResult {
@@ -413,20 +412,20 @@ function revisionRefused(err: VarityPublicApiError, appName: string): ToolResult
     return errorResponse(
       err.code,
       `${NOT_STARTED}Another update of this app is still running.`,
-      `Wait until varity_deploy_status with "${appName}" shows it live, then call varity_deploy again with the same path.`
+      `Wait until varity_deploy_status with "${appName}" shows the current run has finished, then call varity_deploy again with the same path.`
     );
   }
   if (err.code === "repository_credential_required") {
     return errorResponse(
       err.code,
-      `${NOT_STARTED}Varity could not get read access to this app's private copy right now. ${LIVE_APP_KEPT}`,
+      `${NOT_STARTED}Varity could not get read access to this app's private copy right now.`,
       "Call varity_deploy again with the same path in a minute; if it repeats, call varity_doctor to check the deploy key."
     );
   }
-  if (LIVE_APP_REFUSALS.has(err.code)) {
+  if (REVISION_REFUSALS.has(err.code)) {
     return errorResponse(
       err.code,
-      `${NOT_STARTED}${err.message} ${LIVE_APP_KEPT}`,
+      `${NOT_STARTED}${err.message}`,
       `Call varity_deploy_status with "${appName}" to see its state; to deploy this folder as a separate app, call varity_deploy again with the same path and a different app_name.`
     );
   }

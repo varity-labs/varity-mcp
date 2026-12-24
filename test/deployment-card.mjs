@@ -97,6 +97,7 @@ test("varity_show_deployment returns the served card fields as structured conten
       id: "op_1",
       app_name: "shop",
       status: "running",
+      serving_status: { state: "unverified", checked_at: null, expires_at: null },
       url: "https://shop.varity.app",
       monthly_price_usd: "7.00",
       billing_model: "fixed_monthly",
@@ -122,7 +123,7 @@ test("the stdio toolset does not gain the card", async () => {
 const vm = await import("node:vm");
 const { DEPLOYMENT_CARD_HTML } = await import("../dist/apps/deployment-card-html.js");
 
-function cardFrame() {
+function cardFrame(clock) {
   const sent = [];
   const parent = { postMessage: (message, target) => sent.push({ message, target }) };
   const elements = new Map();
@@ -138,7 +139,7 @@ function cardFrame() {
   const window = { parent, addEventListener: (type, fn) => { if (type === "message") windowListeners.push(fn); } };
   const document = { getElementById: element, querySelectorAll: () => [] };
   const script = DEPLOYMENT_CARD_HTML.match(/<script>([\s\S]*)<\/script>/)[1];
-  vm.runInNewContext(script, { window, document, URL, Promise, JSON, String });
+  vm.runInNewContext(script, { window, document, URL, Promise, JSON, String, setTimeout, clearTimeout, ...clock });
   const dispatch = (data, { source = parent, origin = "https://host.example" } = {}) =>
     windowListeners.forEach((fn) => fn({ data, source, origin }));
   const flush = () => new Promise((resolve) => setImmediate(resolve));
@@ -150,8 +151,8 @@ const CARD_RESULT = (url) => ({
   params: { structuredContent: { id: "op_1", app_name: "shop", status: "running", url, monthly_price_usd: "7.00", billing_model: "fixed_monthly", failure: null } },
 });
 
-async function initialized(origin = "https://host.example") {
-  const frame = cardFrame();
+async function initialized(origin = "https://host.example", clock) {
+  const frame = cardFrame(clock);
   const init = frame.sent[0].message;
   assert.equal(init.method, "ui/initialize");
   assert.equal(frame.sent[0].target, "*", "the host origin is unknown before it answers");
@@ -234,5 +235,118 @@ test("varity_show_deployment states the run view's failure reason like varity_de
     assert.equal(result.structuredContent.failure, "Varity could not accept this deploy as it is set up, so the app is not online.");
   } finally {
     globalThis.fetch = original;
+  }
+});
+
+test("card expires serving proof and ignores a refresh overtaken by deletion", async () => {
+  let now = Date.now(), expire;
+  const frame = await initialized(undefined, {
+    Date: { now: () => now, parse: Date.parse },
+    setTimeout: (callback, delay) => { expire = () => { now += delay; callback(); }; },
+  });
+  const result = CARD_RESULT("https://shop.varity.app");
+  const card = result.params.structuredContent;
+  card.status = "live";
+  frame.dispatch(result);
+  assert.equal(frame.element("serving").textContent, "Unverified");
+  card.serving_status = { state: "live", checked_at: new Date(now).toISOString(), expires_at: new Date(now + 60000).toISOString() };
+  frame.dispatch(result);
+  assert.match(frame.element("serving").textContent, /^Live/);
+  expire();
+  assert.equal(frame.element("serving").textContent, "Unverified");
+  frame.element("refresh").click();
+  const id = frame.sent.at(-1).message.id;
+  frame.dispatch({ ...result, params: { structuredContent: { ...card, status: "deleting", url: null } } });
+  frame.dispatch({ jsonrpc: "2.0", id, result: { structuredContent: card } });
+  await frame.flush();
+  assert.equal(frame.element("open").disabled, true);
+});
+
+test("status and card reconcile a deploying row with the terminal run", async () => {
+  const client = await connect();
+  const original = globalThis.fetch;
+  try {
+    for (const [public_status, active_release_id, status] of [
+      ["failed", null, "failed"],
+      ["failed", "previous", "live"],
+      ["live", "new", "live"],
+    ]) {
+      const url = active_release_id ? "https://shop.varity.app" : null;
+      const serving_status = { state: "unverified", checked_at: null, expires_at: null };
+      const prior = { state: "live", checked_at: new Date().toISOString(), expires_at: new Date(Date.now() + 60000).toISOString() };
+      globalThis.fetch = async (target) => ({
+        ok: true, status: 200,
+        json: async () => String(target).includes("/runs/")
+          ? { public_status, active_release_id, url, serving_status: public_status === "live" ? undefined : serving_status }
+          : { deployment: { id: "shop", status: "deploying", run_id: "r1", serving_status: prior } },
+      });
+      for (const name of ["varity_deploy_status", "varity_show_deployment"]) {
+        const response = await client.callTool({ name, arguments: { deployment_id: "shop" } });
+        const out = JSON.parse(response.content[0].text);
+        const row = name === "varity_show_deployment" ? response.structuredContent : out.data.deployment;
+        assert.equal(row.status, status);
+        assert.equal(row.url ?? null, url);
+        assert.deepEqual(row.serving_status, serving_status);
+        assert.doesNotMatch(out.message, /deploying|URL not assigned yet|\bLive\b/);
+        if (public_status === "failed") assert.match(out.message, active_release_id ? /previous release/ : /failed/);
+      }
+    }
+  } finally {
+    globalThis.fetch = original;
+    await client.close();
+  }
+});
+
+test("a successful old run without an active release revokes the earlier URL before probing or rendering", async () => {
+  const prior = { state: "live", checked_at: new Date().toISOString(), expires_at: new Date(Date.now() + 60000).toISOString() };
+  const original = globalThis.fetch;
+  const client = await connect();
+  const probes = [];
+  try {
+    globalThis.fetch = async (target) => {
+      if (String(target).includes("reused.varity.app")) probes.push(target);
+      return { ok: true, status: 200, json: async () => String(target).includes("/runs/")
+        ? { public_status: "live", active_release_id: null, url: null }
+        : { deployment: { id: "shop", status: "live", url: "https://reused.varity.app", run_id: "r1", serving_status: prior } } };
+    };
+    for (const name of ["varity_deploy_status", "varity_show_deployment"]) {
+      const response = await client.callTool({ name, arguments: { deployment_id: "shop" } });
+      const row = response.structuredContent ?? JSON.parse(response.content[0].text).data.deployment;
+      assert.equal(row.url ?? null, null);
+      assert.equal(row.serving_status.state, "unverified");
+      assert.doesNotMatch(response.content[0].text, /reused\.varity\.app/);
+    }
+    assert.deepEqual(probes, []);
+  } finally {
+    globalThis.fetch = original;
+    await client.close();
+  }
+});
+
+test("failed refresh revokes serving evidence and link while allowing retry", async () => {
+  for (const response of [{ result: { isError: true } }, { result: {} }, { error: { code: -1 } }]) {
+    const frame = await initialized(undefined, { setTimeout: () => {} });
+    const result = CARD_RESULT("https://shop.varity.app");
+    result.params.structuredContent.serving_status = {
+      state: "live", checked_at: new Date().toISOString(), expires_at: new Date(Date.now() + 60000).toISOString(),
+    };
+    frame.dispatch(result);
+    assert.match(frame.element("serving").textContent, /^Live/);
+    frame.element("refresh").click();
+    frame.dispatch({ jsonrpc: "2.0", id: frame.sent.at(-1).message.id, ...response });
+    await frame.flush();
+    assert.equal(frame.element("serving").textContent, "Unverified");
+    assert.equal(frame.element("failure").hidden, false);
+    assert.equal(frame.element("open").disabled, true);
+    assert.equal(frame.element("refresh").disabled, false);
+  }
+});
+
+test("failed and legacy run reads make no assertion about release presence", async () => {
+  const { applyRun } = await import("../dist/tools/deploy-status.js");
+  for (const status of [null, "live"]) {
+    const deployment = { status: "live" };
+    applyRun(deployment, { status, outcome: null });
+    assert.equal("no_active_release" in deployment, false);
   }
 });

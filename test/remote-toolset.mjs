@@ -121,6 +121,7 @@ test("the remote server sets self-contained instructions within 512 characters",
   const instructions = client.getInstructions();
   await client.close();
   assert.equal(typeof instructions, "string");
+  assert.match(instructions, /run_status.*serving_status/);
   assert.ok(instructions.length <= 512, `instructions are ${instructions.length} characters`);
   const order = ["varity_cost_calculator", "varity_deploy", "varity_deploy_status", "varity_show_deployment", "varity_delete_deployment"]
     .map((name) => instructions.indexOf(name));

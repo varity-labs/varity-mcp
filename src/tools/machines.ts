@@ -55,11 +55,16 @@ const stoppedLast = (machine: Record<string, unknown>) => (billingStateOf(machin
 /** One short line per machine: name, id, billing state and, when served, the SSH command (R2-1). */
 function machineLine(machine: Record<string, unknown>): string {
   const access = machine.access as { host?: unknown; port?: unknown; username?: unknown } | null | undefined;
+  const lifecycle = machine.lifecycle as { operation?: string; status?: string } | undefined;
+  const deletion = lifecycle?.operation === "delete_deployment" ? lifecycle.status ?? "unverified" : null;
+  const retiring = deletion !== null || billingStateOf(machine) === "stopped";
   const ssh =
     access && typeof access.host === "string" && typeof access.username === "string" && typeof access.port === "number"
       ? `, ssh ${access.username}@${access.host} -p ${access.port}`
       : "";
-  return `${String(machine.name ?? "unnamed")} (${String(machine.machine_id ?? "unknown id")}): billing ${String(billingStateOf(machine) ?? "unobserved")}${ssh}`;
+  const progress = deletion ? ", delete operation " + deletion : "";
+  const accessText = retiring ? progress + ", access unverified" : ssh;
+  return `${String(machine.name ?? "unnamed")} (${String(machine.machine_id ?? "unknown id")}): billing ${String(billingStateOf(machine) ?? "unobserved")}${accessText}`;
 }
 
 function apiError(err: unknown, fallbackCode: string, fallbackMessage: string) {
@@ -182,13 +187,24 @@ export async function deleteAndConfirmMachine(
   const accepted = await deleteMachine(machineId, idempotencyKey);
   const deadline = operationDeadlineMs(accepted.operation);
   let billingState: string | null = null;
+  const operation = accepted.operation as { operation_id?: string; status?: string } | undefined;
+  let progress = operation?.status ?? "accepted";
   for (;;) {
     billingState = null;
     try {
-      const detail = await publicApiGet<{ billing?: { state?: string } | null }>(
+      const detail = await publicApiGet<{
+        billing?: { state?: string } | null;
+        lifecycle?: { operation?: string; operation_id?: string; status?: string };
+      }>(
         `/api/machines/${encodeURIComponent(machineId)}`
       );
       billingState = detail.billing?.state ?? null;
+      const current = detail.lifecycle;
+      if (operation?.operation_id && operation.operation_id === current?.operation_id &&
+          current.operation === "delete_deployment" && current.status &&
+          progress !== "succeeded" && progress !== "failed") {
+        progress = current.status;
+      }
     } catch (err) {
       // 404 after delete: the record is gone, so billing stays unobserved.
       if (err instanceof VarityPublicApiError && err.status === 404) break;
@@ -198,11 +214,11 @@ export async function deleteAndConfirmMachine(
   }
   const stopped = billingState === "stopped";
   return successResponse(
-    { ...accepted, billing_state: billingState, billing_stopped: stopped },
+    { ...accepted, billing_state: billingState, billing_stopped: stopped, delete_status: progress, access_termination: "unverified" },
     stopped
-      ? `Machine ${machineId} is deleted and its billing is stopped.`
-      : `Delete accepted for machine ${machineId}, but billing stop is not confirmed ` +
-          `(last billing state: ${billingState ?? "unobserved"}). Check ${INFRASTRUCTURE.DASHBOARD}.`
+      ? `Delete operation ${progress} for machine ${machineId}. Billing stopped, access unverified.`
+      : `Delete operation ${progress} for machine ${machineId}, but billing stop is not confirmed ` +
+          `(last billing state: ${billingState ?? "unobserved"}). Access unverified. Check ${INFRASTRUCTURE.DASHBOARD}.`
   );
 }
 
@@ -217,12 +233,12 @@ export function registerMachinesTools(server: McpServer): void {
         "Set include_profiles to also get the machine profiles and OS images (profile_id, os_image) " +
         "that varity_machines_create accepts: CPU profiles by default, GPU VM profiles (with GPU model, " +
         "VRAM, hourly price and default_os_image) when gpu is true. " +
-        "By default only machines still running or billing are listed; set include_stopped to list machines " +
+        "By default machines with stopped billing are hidden. Set include_stopped to list machines " +
         "whose billing has stopped too, at most limit of them.",
       inputSchema: {
         include_profiles: z.boolean().optional().describe("Also return the machine profile catalog."),
         gpu: z.boolean().optional().describe("With include_profiles, return GPU VM profiles instead of CPU ones."),
-        include_stopped: z.boolean().optional().describe("Also list machines whose billing has stopped (deleted machines)."),
+        include_stopped: z.boolean().optional().describe("Also list machines whose billing has stopped (access unverified)."),
         limit: z
           .number()
           .int()
@@ -248,8 +264,8 @@ export function registerMachinesTools(server: McpServer): void {
         const summary = include_stopped
           ? `${listed.length} of ${all.length} machine(s) listed.` +
             (notListed > 0 ? ` ${notListed} more are not listed; raise limit (up to ${MACHINES_LIST_MAX}) to see more.` : "")
-          : `${listed.length} machine(s) running or billing.` +
-            (wanted.length > listed.length ? ` ${wanted.length - listed.length} more running or billing are not listed; raise limit to see them.` : "") +
+          : `${listed.length} machine(s) listed.` +
+            (wanted.length > listed.length ? ` ${wanted.length - listed.length} more are not listed; raise limit to see them.` : "") +
             (all.length > wanted.length ? ` ${all.length - wanted.length} more with billing stopped are not listed; set include_stopped to list them.` : "");
         const shared = { ...machines, total_count: all.length, not_listed_count: notListed, ...(profiles ? { profiles } : {}) };
         // F4: the text carries one short line per machine; full records go in structured data only.

@@ -210,11 +210,11 @@ test("T4: an app of that name the copy cannot update in place is refused before 
   }
 });
 
-test("T5: source-revision refusals keep the live app and never fall back to a create; an ambiguous answer is resent once with the same key", async () => {
+test("T5: source-revision refusals never claim availability or fall back to a create; an ambiguous answer is resent once with the same key", async () => {
   const lead = "Varity saved this folder, but the update was not started: ";
   const kept = `Call varity_deploy_status with "${APP}" to see its state; to deploy this folder as a separate app, call varity_deploy again with the same path and a different app_name.`;
   const refusals = [
-    ["update in progress", [answer("update_in_progress")], "deployment_update_in_progress", `Wait until varity_deploy_status with "${APP}" shows it live, then call varity_deploy again with the same path.`],
+    ["update in progress", [answer("update_in_progress")], "deployment_update_in_progress", `Wait until varity_deploy_status with "${APP}" shows the current run has finished, then call varity_deploy again with the same path.`],
     ["unavailable", [answer("source_revision_unavailable")], "source_revision_unavailable", `Call varity_deploy_status with "${APP}" to see its state; to deploy this folder as a separate app, call varity_deploy again with the same path and a different app_name.`],
     ["runtime not started", [answer("runtime_not_started")], "runtime_not_started", `Call varity_deploy_status with "${APP}" to see its state; to deploy this folder as a separate app, call varity_deploy again with the same path and a different app_name.`],
     ["unsupported", [[422, { code: "source_revision_unsupported", message: "Only a web service deployed from a repository can deploy a new commit in place." }]], "source_revision_unsupported", kept],
@@ -229,7 +229,7 @@ test("T5: source-revision refusals keep the live app and never fall back to a cr
     assert.equal(out.error.code, code, name);
     assert.ok(out.error.message.startsWith(lead), `${name}: ${out.error.message}`);
     assert.equal(out.error.suggestion, action, name);
-    if (action === kept) assert.match(out.error.message, / The live app was not changed\.$/, name);
+    assert.doesNotMatch(out.error.message, /the live app/i, name);
     assert.equal(of(calls, CREATE).length, 0, name);
     assert.equal(of(calls, REVISION).length, 1, name);
   }
