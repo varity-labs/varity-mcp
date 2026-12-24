@@ -23,7 +23,7 @@ interface DeploymentRecord {
   url?: string;
   status: string;
   serving_status: ServingStatus;
-  own_volume?: boolean;
+  own_volume?: boolean | null;
   timestamp: string;
   name: string;
   appName: string;
@@ -228,6 +228,8 @@ export function normalizeDeployment(item: ServedDeployment): DeploymentRecord {
 
 /** The run fields the status summary reads; `null` = unobserved. */
 export interface RunView {
+  active_release_id?: string | null;
+  url?: string | null;
   serving_status?: ServingStatus;
   status: string | null;
   outcome: unknown;
@@ -253,6 +255,8 @@ export async function readRun(runId: string | null): Promise<RunView> {
     const progress = record(run.progress);
     return {
       status: text(run.public_status),
+      active_release_id: text(run.active_release_id),
+      url: text(run.url) ?? text(run.public_url),
       ...(run.serving_status !== undefined ? { serving_status: servingStatus(run) } : {}),
       outcome: run.outcome ?? null,
       // `progress` (absent before any attempt) is the user-facing progress
@@ -273,6 +277,15 @@ export function applyRun(deployment: DeploymentRecord, run: RunView): void {
   if (deployment.status !== "deleted" && (run.status === "deleting" || run.status === "deleted")) {
     deployment.status = run.status;
     delete deployment.url;
+  } else if (deployment.status === "deploying" && (run.status === "live" || run.status === "failed")) {
+    // The operation may finish between reads. A failed replacement retains the older release.
+    const retained = run.status === "failed" && run.active_release_id;
+    deployment.status = retained ? "live" : run.status;
+    // A new release cannot inherit the prior release's serving check.
+    if (!retained && !run.serving_status) deployment.serving_status = servingStatus({});
+    if (deployment.status === "failed") delete deployment.url;
+    else if (run.url) deployment.url = run.url;
+    deployment.outcome = run.outcome;
   }
   if (run.serving_status) deployment.serving_status = run.serving_status;
   deployment.serving_status = servingStatus(deployment);

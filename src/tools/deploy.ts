@@ -307,7 +307,7 @@ async function replaceConsent(appName: string, folder: boolean) {
     if (existing.own_volume === true) return ownVolumeRefusal();
     const proof = servingStatus(existing);
     return successResponse(
-      { confirmation_required: true, app_name: appName, live: proof.state === "live", serving_status: proof, sent: false },
+      { confirmation_required: true, app_name: appName, live: proof.state === "unverified" ? null : proof.state === "live", serving_status: proof, sent: false },
       `An app named ${appName} already exists at ${existing.public_url ?? existing.url ?? "its current address"}. Serving: ${servingLabel(proof)}. ` +
         `Deploying replaces its current code and starts a new run at the same price, unless the new code needs another plan. ${restartHold(existing.billing)} ` +
         "Nothing has been sent yet. Call varity_deploy again with confirm_replace: true to update it, or pass a different app_name."

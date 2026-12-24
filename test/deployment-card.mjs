@@ -261,3 +261,38 @@ test("card expires serving proof and ignores a refresh overtaken by deletion", a
   await frame.flush();
   assert.equal(frame.element("open").disabled, true);
 });
+
+test("status and card reconcile a deploying row with the terminal run", async () => {
+  const client = await connect();
+  const original = globalThis.fetch;
+  try {
+    for (const [public_status, active_release_id, status] of [
+      ["failed", null, "failed"],
+      ["failed", "previous", "live"],
+      ["live", "new", "live"],
+    ]) {
+      const url = active_release_id ? "https://shop.varity.app" : null;
+      const serving_status = { state: "unverified", checked_at: null, expires_at: null };
+      const prior = { state: "live", checked_at: new Date().toISOString(), expires_at: new Date(Date.now() + 60000).toISOString() };
+      globalThis.fetch = async (target) => ({
+        ok: true, status: 200,
+        json: async () => String(target).includes("/runs/")
+          ? { public_status, active_release_id, url, serving_status: public_status === "live" ? undefined : serving_status }
+          : { deployment: { id: "shop", status: "deploying", run_id: "r1", serving_status: prior } },
+      });
+      for (const name of ["varity_deploy_status", "varity_show_deployment"]) {
+        const response = await client.callTool({ name, arguments: { deployment_id: "shop" } });
+        const out = JSON.parse(response.content[0].text);
+        const row = name === "varity_show_deployment" ? response.structuredContent : out.data.deployment;
+        assert.equal(row.status, status);
+        assert.equal(row.url ?? null, url);
+        assert.deepEqual(row.serving_status, serving_status);
+        assert.doesNotMatch(out.message, /deploying|URL not assigned yet|\bLive\b/);
+        if (public_status === "failed") assert.match(out.message, active_release_id ? /previous release/ : /failed/);
+      }
+    }
+  } finally {
+    globalThis.fetch = original;
+    await client.close();
+  }
+});

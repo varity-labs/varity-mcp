@@ -289,7 +289,7 @@ function agentAction(action: string | undefined): string | undefined {
 
 export interface PublicDeployment {
   serving_status?: import("./serving-status.js").ServingStatus;
-  own_volume?: boolean;
+  own_volume?: boolean | null;
   /** The served row id: the operation id until the app is live, then its registry id. */
   id: string;
   /** The durable operation id, stable for the deployment's whole life (null on legacy rows). */

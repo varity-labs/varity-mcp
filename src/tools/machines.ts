@@ -187,19 +187,23 @@ export async function deleteAndConfirmMachine(
   const accepted = await deleteMachine(machineId, idempotencyKey);
   const deadline = operationDeadlineMs(accepted.operation);
   let billingState: string | null = null;
-  let progress = "accepted";
+  const operation = accepted.operation as { operation_id?: string; status?: string } | undefined;
+  let progress = operation?.status ?? "accepted";
   for (;;) {
     billingState = null;
     try {
       const detail = await publicApiGet<{
         billing?: { state?: string } | null;
-        lifecycle?: { operation?: string; status?: string };
+        lifecycle?: { operation?: string; operation_id?: string; status?: string };
       }>(
         `/api/machines/${encodeURIComponent(machineId)}`
       );
       billingState = detail.billing?.state ?? null;
-      if (detail.lifecycle?.operation === "delete_deployment" && detail.lifecycle.status) {
-        progress = detail.lifecycle.status;
+      const current = detail.lifecycle;
+      if (operation?.operation_id && operation.operation_id === current?.operation_id &&
+          current.operation === "delete_deployment" && current.status &&
+          progress !== "succeeded" && progress !== "failed") {
+        progress = current.status;
       }
     } catch (err) {
       // 404 after delete: the record is gone, so billing stays unobserved.
@@ -229,7 +233,7 @@ export function registerMachinesTools(server: McpServer): void {
         "Set include_profiles to also get the machine profiles and OS images (profile_id, os_image) " +
         "that varity_machines_create accepts: CPU profiles by default, GPU VM profiles (with GPU model, " +
         "VRAM, hourly price and default_os_image) when gpu is true. " +
-        "By default only machines still running or billing are listed; set include_stopped to list machines " +
+        "By default machines with stopped billing are hidden. Set include_stopped to list machines " +
         "whose billing has stopped too, at most limit of them.",
       inputSchema: {
         include_profiles: z.boolean().optional().describe("Also return the machine profile catalog."),
@@ -260,8 +264,8 @@ export function registerMachinesTools(server: McpServer): void {
         const summary = include_stopped
           ? `${listed.length} of ${all.length} machine(s) listed.` +
             (notListed > 0 ? ` ${notListed} more are not listed; raise limit (up to ${MACHINES_LIST_MAX}) to see more.` : "")
-          : `${listed.length} machine(s) running or billing.` +
-            (wanted.length > listed.length ? ` ${wanted.length - listed.length} more running or billing are not listed; raise limit to see them.` : "") +
+          : `${listed.length} machine(s) listed.` +
+            (wanted.length > listed.length ? ` ${wanted.length - listed.length} more are not listed; raise limit to see them.` : "") +
             (all.length > wanted.length ? ` ${all.length - wanted.length} more with billing stopped are not listed; set include_stopped to list them.` : "");
         const shared = { ...machines, total_count: all.length, not_listed_count: notListed, ...(profiles ? { profiles } : {}) };
         // F4: the text carries one short line per machine; full records go in structured data only.

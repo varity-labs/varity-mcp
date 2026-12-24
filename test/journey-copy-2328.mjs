@@ -247,8 +247,8 @@ test("the machine can still be deleting after billing stops", async () => {
   const machine_id = "0b0c7a8e-4d4f-4b6a-9e53-3f1a2b3c4d5e";
   const out = await call("varity_machines_delete", { machine_id }, {
     ["/api/machines/" + machine_id]: [200, {
-      machine_id, operation: {}, billing: { state: "stopped" },
-      lifecycle: { operation: "delete_deployment", status: "running" },
+      machine_id, operation: { operation_id: "op1", status: "accepted" }, billing: { state: "stopped" },
+      lifecycle: { operation: "delete_deployment", operation_id: "op1", status: "running" },
     }],
   });
   assert.equal(out.data.billing_stopped, true);
