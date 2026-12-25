@@ -7,13 +7,14 @@ import { registerTemplateTools } from "../tools/agent.js";
 import { registerDeployTool } from "../tools/deploy.js";
 import { registerDeployStatusTool } from "../tools/deploy-status.js";
 import { registerDeployLogsTool } from "../tools/deploy-logs.js";
+import { registerDeploymentMetricsTool } from "../tools/deployment-metrics.js";
 import { registerRedeployTool } from "../tools/redeploy.js";
 import { registerDeleteDeploymentTool } from "../tools/delete-deployment.js";
 import { registerShowDeploymentTool } from "../tools/show-deployment.js";
 import { CHAT_AND_BUILD_URL } from "../utils/public-api.js";
 
 /**
- * The remote (hosted) toolset, distribution plan N8: 12 tools, no filesystem,
+ * The remote (hosted) toolset, distribution plan N8: 13 tools, no filesystem,
  * process or credential tool, no machines, explain-only billing copy.
  * `varity_deploy` takes a repo_url or image only (no local path; `files`
  * waits for the upload interface, N25). `check:architecture` refuses this
@@ -31,6 +32,7 @@ export function registerRemoteToolset(server: McpServer): void {
   // No server-side URL probe remotely (it would fetch arbitrary URLs from Varity).
   registerDeployStatusTool(server, { probe: false });
   registerDeployLogsTool(server);
+  registerDeploymentMetricsTool(server);
   registerRedeployTool(server);
   registerDeleteDeploymentTool(server);
   registerShowDeploymentTool(server);

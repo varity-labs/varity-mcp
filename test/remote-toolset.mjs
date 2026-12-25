@@ -27,13 +27,14 @@ const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
 const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
 const { createVarityServer } = await import("../dist/server.js");
 
-const LOCAL_30 = [
+const LOCAL_31 = [
   "varity_agent_info", "varity_balance", "varity_build", "varity_cost_calculator", "varity_create_repo",
   "varity_delete_deployment", "varity_deploy", "varity_deploy_agent", "varity_deploy_logs", "varity_deploy_status",
   "varity_deploy_template", "varity_dev_server", "varity_doctor", "varity_install_deps", "varity_list_agents",
   "varity_list_templates", "varity_login", "varity_logout", "varity_machines_create", "varity_machines_delete", "varity_machines_list",
   "varity_migrate", "varity_open_browser", "varity_redeploy", "varity_search_docs", "varity_set_env",
   "varity_template_info", "varity_domain_add", "varity_domain_remove", "varity_domain_verify",
+  "varity_deployment_metrics",
 ].sort();
 
 // Distribution plan §2a, copied as literals: readOnly / destructive / idempotent / openWorld.
@@ -46,6 +47,7 @@ const REMOTE_2A = {
   varity_template_info: READ,
   varity_deploy_status: READ,
   varity_deploy_logs: READ,
+  varity_deployment_metrics: READ,
   varity_show_deployment: READ,
   varity_deploy_template: [false, false, false, true],
   varity_deploy: [false, false, false, true],
@@ -78,16 +80,16 @@ function stubFetch(respond) {
   return { seen, restore: () => { globalThis.fetch = original; } };
 }
 
-test("(1) the default factory still lists the same 27 local tools (A5 adds varity_logout)", async () => {
+test("(1) the default factory still lists the same 31 local tools", async () => {
   for (const options of [undefined, { toolset: "local" }]) {
     const client = await connect(options);
     const { tools } = await client.listTools();
     await client.close();
-    assert.deepEqual(tools.map((tool) => tool.name).sort(), LOCAL_30);
+    assert.deepEqual(tools.map((tool) => tool.name).sort(), LOCAL_31);
   }
 });
 
-test("(2)+(7) the remote toolset is exactly the 12-name allow-list with the §2a annotations", async () => {
+test("(2)+(7) the remote toolset is exactly the 13-name allow-list with the §2a annotations", async () => {
   const client = await connect({ toolset: "remote", credentialProvider: async () => "k" });
   const { tools } = await client.listTools();
   await client.close();
