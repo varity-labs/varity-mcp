@@ -377,8 +377,8 @@ async function deployConsent(server: McpServer, appName: string, consent: Deploy
     if (live && "content" in live) return live;
     app = live?.app ?? null;
     // A revision keeps storage. If we cannot price an upload adding a volume, only a revision is safe.
-    const revision = scope && consent.volumeGb && app?.runtime === "dynamic" && app.source?.type === "repository" &&
-      app.membership !== "durable_only" && app.membership !== "registry_legacy";
+    const revision = (scope === "upload" || scope === "private_copy") && consent.volumeGb && app?.runtime === "dynamic" &&
+      app.source?.type === "repository" && app.membership !== "durable_only" && app.membership !== "registry_legacy";
     privateOnly = Boolean(revision && (scope === "private_copy" || nextMonthly(app?.billing, consent.volumeGb) === null));
     if (privateOnly && scope === "upload") return null;
     consent.price = undefined;

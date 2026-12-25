@@ -352,12 +352,37 @@ test("R7b: free app and template prices remain valid", async () => {
   }
 });
 
-test("R7: repository approval alone never sends local files when the origin is unreadable", async () => {
+function originProject() {
   const path = tempDir("varity-origin-");
   mkdirSync(join(path, ".git"));
   writeFileSync(join(path, ".git", "config"), '[remote "origin"]\n\turl = https://github.com/acme/private\n');
   writeFileSync(join(path, ".git", "HEAD"), "ref: refs/heads/main\n");
   writeFileSync(join(path, "index.html"), "local-only");
+  return path;
+}
+
+for (const dialog of [undefined, YES]) {
+  test(`R7 inferred origin: price replacement storage before create (${dialog ? "dialog" : "arguments"})`, async () => {
+    const args = { path: originProject(), app_name: "acme-app", volume_size: 10, volume_path: "/data",
+      confirm_replace: true, agreed_monthly_max_usd: 14, agreed_largest_plan_usd: 56 };
+    const source = { type: "repository", repo_url: "https://github.com/acme/private" };
+    const billing = { ...PAID, monthlyTotalUsdE8: "1400000000" };
+    const create = "POST /api/deployments";
+    let body;
+    const routes = { ...priced(7, 56), [APP]: live(billing, { source }), [create]: init => { body = JSON.parse(init.body); } };
+    const missing = await call("varity_deploy", args, routes, { dialog });
+    assert.deepEqual([missing.out.error?.code, missing.sent, missing.asked.length], ["PRICE_UNAVAILABLE", [], 0]);
+    routes[APP] = live({ ...billing, storageUsdPerGbMonthE8: "10000000" }, { source });
+    routes["GET /api/pricing?profile=web-app&persistent_gb=10&preset=pro"] = [200, { monthly_max_usd: 57, preset: { name: "Pro" } }];
+    const paid = await call("varity_deploy", { ...args, agreed_monthly_max_usd: 15, agreed_largest_plan_usd: 57 }, routes, { dialog });
+    assert.deepEqual(paid.sent, [create], paid.text);
+    if (dialog) assert.match(paid.text, /\$15\.00\/month after this/);
+    assert.deepEqual([body.repo_url, body.volume_size_gb, body.volume_path], [source.repo_url, 10, "/data"]);
+  });
+}
+
+test("R7: repository approval alone never sends local files when the origin is unreadable", async () => {
+  const path = originProject();
   const create = "POST /api/deployments";
   const routes = { ...priced(7, 56), [create]: () => [422, { code: "source_repository_unreadable" }] };
   const args = { path, app_name: "acme-app" };
