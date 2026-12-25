@@ -112,6 +112,7 @@ const isAgreed = ({ amount, agreed }: AskedPrice) => amount === agreed;
 export interface Question {
   tool: string; question: string; yes: string; confirm: boolean | undefined; prices: AskedPrice[]; data: Record<string, unknown>;
   files?: { argument: "confirm_upload" | "confirm_private_copy"; agreed?: boolean };
+  settings?: { names: string[]; agreed?: string[] };
   /** The argument `confirm` came from, what a refusal says did not happen, and another way on. */
   argument?: "confirm" | "confirm_replace"; nothing?: string; otherwise?: string; refusal?: string;
   /** What ties one agreement to one machine or app, so that a repeat of the confirming call creates no second one. */
@@ -167,7 +168,7 @@ export async function askBeforePaying(server: McpServer, first: Asked, read?: ()
  */
 async function askOnce(
   server: McpServer,
-  { tool, question, yes, confirm, prices, data, key, files, argument = "confirm", nothing = "nothing was created or charged", otherwise = "", refusal = "NOT_CONFIRMED" }: Question,
+  { tool, question, yes, confirm, prices, data, key, files, settings, argument = "confirm", nothing = "nothing was created or charged", otherwise = "", refusal = "NOT_CONFIRMED" }: Question,
   changed: string
 ) {
   const other = prices.find((price) => price.agreed !== undefined && !isAgreed(price));
@@ -178,11 +179,14 @@ async function askOnce(
     return errorResponse(refusal, `The user did not confirm, so ${nothing}.`, "Ask the user before trying again.");
   }
   if (answer === "unanswered") return notAnswered(stated, nothing);
-  if (confirm === true && prices.every(isAgreed) && key?.given !== false && (!files || files.agreed === true)) return null;
+  const sameKeys = !settings || (settings.names.length === settings.agreed?.length &&
+    settings.names.every((name, i) => name === settings.agreed?.[i]));
+  if (confirm === true && prices.every(isAgreed) && key?.given !== false && (!files || files.agreed === true) && sameKeys) return null;
   const again = [...prices.map(({ argument: name, amount }) => `${name}: ${amount}`), ...(key ? [`${key.argument}: "${key.value}"`] : []),
+    ...(settings ? [`agreed_env_keys: ${JSON.stringify(settings.names)}`] : []),
     ...(files ? [`${files.argument}: true`] : []), `${argument}: true`];
   return successResponse(
-    { confirmation_required: true, sent: false, ...data, ...(key ? { [key.argument]: key.value } : {}) },
+    { confirmation_required: true, sent: false, ...data, ...(settings ? { keys: settings.names } : {}), ...(key ? { [key.argument]: key.value } : {}) },
     `${stated} Nothing has been sent yet. Ask the user; if they agree, call ${tool} again with the same arguments` +
     `${again.length > 1 ? `, ${again.slice(0, -1).join(", ")}` : ""} and ${again.at(-1)}.${otherwise}`
   );

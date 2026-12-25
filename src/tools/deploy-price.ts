@@ -35,7 +35,7 @@ export interface DeployPrice {
 }
 
 function maximum(data: Record<string, unknown>): number {
-  if (typeof data.monthly_max_usd !== "number" || !Number.isFinite(data.monthly_max_usd)) throw new Error("no price served");
+  if (typeof data.monthly_max_usd !== "number" || !Number.isFinite(data.monthly_max_usd) || data.monthly_max_usd < 0) throw new Error("no price served");
   return data.monthly_max_usd;
 }
 
@@ -53,7 +53,10 @@ async function readLargest(volumeGb: number | undefined, code: boolean): Promise
   const plan = { monthly_max_usd: maximum(served), name: planName(served) };
   if (!code) return plan;
   const [added] = (served.attached_services ?? []) as { storage_gb?: unknown; monthly_amount_usd?: unknown }[];
-  if (typeof added?.storage_gb !== "number" || typeof added.monthly_amount_usd !== "number") throw new Error("no storage price served");
+  if (typeof added?.storage_gb !== "number" || !Number.isSafeInteger(added.storage_gb) || added.storage_gb <= 0 ||
+      typeof added.monthly_amount_usd !== "number" || !Number.isFinite(added.monthly_amount_usd) || added.monthly_amount_usd <= 0) {
+    throw new Error("no storage price served");
+  }
   return { ...plan, database: { gb: added.storage_gb, monthly_usd: added.monthly_amount_usd } };
 }
 
@@ -87,13 +90,16 @@ export async function readDeployPrice(image: boolean, volumeGb: number | undefin
  */
 async function readLargestPlan(app: PublicDeployment, addedGb: number, code: boolean): Promise<LargestPlan> {
   const largest = await readLargest(addedGb, code);
-  const attachedGb = Number(app.billing?.persistentStorageGb ?? 0);
+  const attachedGb = app.billing?.persistentStorageGb === undefined ? 0 : app.billing.persistentStorageGb;
+  if (typeof attachedGb !== "number" || !Number.isSafeInteger(attachedGb) || attachedGb < 0) throw new Error("Invalid storage quantity");
   const rate = attachedGb > 0 ? positiveE8(app.billing?.storageUsdPerGbMonthE8) : 0;
-  if (!Number.isSafeInteger(attachedGb) || attachedGb < 0 || rate === null) throw new Error("Missing storage price");
+  if (rate === null) throw new Error("Missing storage price");
   const attached = attachedGb * rate;
   if (!Number.isSafeInteger(attached)) throw new Error("Invalid storage price");
   const attachedUsd = attached / 1e8;
-  return { ...largest, monthly_max_usd: Math.round((largest.monthly_max_usd + attachedUsd) * 100) / 100 };
+  const monthly = Math.round((largest.monthly_max_usd + attachedUsd) * 100) / 100;
+  if (!Number.isFinite(monthly)) throw new Error("Invalid storage total");
+  return { ...largest, monthly_max_usd: monthly };
 }
 
 /** The price an accepted new deploy was agreed at: the answer's `price` and its sentence. Empty for a replaced app. */

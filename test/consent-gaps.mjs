@@ -26,7 +26,7 @@ const REMOTE = { toolset: "remote", credentialProvider: async () => "k" };
 const APP = "GET /api/deployments/acme-app";
 const ACCEPTED = [202, { id: "d1", app_name: "acme-app", status: "deploying", machine_id: "m-1", operation: {} }];
 const project = tempDir("varity-gaps-app-");
-writeFileSync(join(project, ".env"), "API_KEY=do-not-show\n");
+writeFileSync(join(project, ".env"), "API_KEY=do-not-show\nOTHER_KEY=also-private\n");
 
 /** One tool call against a stub gateway; `sent` lists every request that is not a read or a quote. */
 async function call(name, args, routes = {}, { dialog, server } = {}) {
@@ -206,6 +206,73 @@ const priced = (app, largest, site = 0, database = DATABASE) => ({
 const REPO = { repo_url: "https://github.com/acme/app", app_name: "acme-app" };
 const demo = (monthlyUsd) => ({ "GET /api/templates/demo": [200, { template: { id: "demo", name: "Demo", requiredEnv: [], pricing: { monthlyUsd } } }] });
 const DEMO = { template: "demo", name: "acme-app" };
+
+test("R7b: a second template call must agree to the exact setting names, including replacements", async () => {
+  for (const [tool, input] of [["varity_deploy_template", DEMO], ["varity_deploy_agent", { agent: "demo", name: "acme-app" }]]) {
+    for (const replace of [false, true]) {
+      const routes = requiredEnv => ({
+        "GET /api/templates/demo": [200, { template: { id: "demo", name: "Demo", pricing: { monthlyUsd: 20 }, requiredEnv } }],
+        ...(replace ? { [APP]: live(PAID) } : {}),
+      });
+      const args = { ...input, path: project };
+      const first = await call(tool, args, routes(["API_KEY"]));
+      assert.deepEqual(first.sent, []);
+      assert.match(first.text, /API_KEY/);
+      const paid = { ...args, agreed_monthly_max_usd: 20, [replace ? "confirm_replace" : "confirm"]: true };
+      const missing = await call(tool, paid, routes(["OTHER_KEY"]));
+      assert.deepEqual(missing.sent, [], "price alone cannot authorize a different key");
+      assert.deepEqual(first.out.data.keys, ["API_KEY"]);
+      assert.match(first.text, /agreed_env_keys: \["API_KEY"\]/);
+      const agreed = { ...paid, agreed_env_keys: first.out.data.keys };
+      for (const keys of [["OTHER_KEY"], ["API_KEY", "OTHER_KEY"], []]) {
+        const changed = await call(tool, agreed, routes(keys));
+        assert.deepEqual(changed.sent, []);
+        assert.equal(changed.out.data.confirmation_required, true);
+        assert.deepEqual(changed.out.data.keys, keys);
+        assert.doesNotMatch(JSON.stringify(changed), /do-not-show|also-private/);
+      }
+      const reordered = await call(tool, { ...paid, agreed_env_keys: ["OTHER_KEY", "API_KEY"] }, routes(["API_KEY", "OTHER_KEY"]));
+      assert.deepEqual(reordered.sent, []);
+      assert.deepEqual(reordered.out.data.keys, ["API_KEY", "OTHER_KEY"]);
+      let submitted;
+      const same = await call(tool, agreed, { ...routes(["API_KEY"]),
+        "POST /api/templates/demo/deploy": init => { submitted = Object.keys(JSON.parse(init.body).env); } });
+      assert.deepEqual(same.sent, ["POST /api/templates/demo/deploy"]);
+      assert.deepEqual(submitted, ["API_KEY"]);
+      assert.doesNotMatch(JSON.stringify([first, missing, same]), /do-not-show|also-private/);
+    }
+  }
+});
+
+const invalidAmounts = [-1, Infinity, NaN, "7", null];
+const machineArgs = { ...BOX, agreed_hourly_usd: 1, agreed_hold_usd: 2, idempotency_key: "agreed-key-1" };
+const appArgs = { ...REPO, confirm: true, agreed_monthly_max_usd: 56.47, agreed_smallest_plan_usd: 7, agreed_static_site_usd: 0 };
+for (const [label, tool, args, quotes] of [
+  ["app", "varity_deploy", appArgs, invalidAmounts.flatMap(n => [priced(n, 56), priced(7, 56, n)])],
+  ["template", "varity_deploy_template", { ...DEMO, confirm: true, agreed_monthly_max_usd: 20 }, invalidAmounts.map(demo)],
+  ["storage", "varity_deploy", appArgs, [...invalidAmounts, 0].flatMap(n => ["storage_gb", "monthly_amount_usd"].map(field =>
+    priced(7, 56, 0, [{ ...DATABASE[0], [field]: n }]))).concat(priced(7, 56, 0, [{ ...DATABASE[0], storage_gb: 1.5 }]))],
+  ["machine", "varity_machines_create", machineArgs, [...invalidAmounts, 0].flatMap(n => [machineQuote(n, 2), machineQuote(1, n)])],
+]) {
+  test(`R7b: invalid ${label} prices cannot reach a dialog or a create`, async () => {
+    for (const routes of quotes) {
+      for (const dialog of [YES, undefined]) {
+        const { asked, sent, out } = await call(tool, args, routes, { dialog });
+        assert.deepEqual(sent, []);
+        assert.deepEqual(asked, []);
+        assert.equal(out.error?.code, "PRICE_UNAVAILABLE");
+      }
+    }
+  });
+}
+
+test("R7b: free app and template prices remain valid", async () => {
+  for (const dialog of [YES, undefined]) {
+    const app = await call("varity_deploy", { ...appArgs, agreed_smallest_plan_usd: 0 }, priced(0, 56), { dialog });
+    const template = await call("varity_deploy_template", { ...DEMO, confirm: true, agreed_monthly_max_usd: 0 }, demo(0), { dialog });
+    assert.deepEqual([app.sent.length, template.sent.length], [1, 1]);
+  }
+});
 
 test("R7: repository approval alone never sends local files when the origin is unreadable", async () => {
   const path = tempDir("varity-origin-");

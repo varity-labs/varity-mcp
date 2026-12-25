@@ -134,7 +134,12 @@ function machineQuestion(input: MachineCreateInput, quote: MachineQuote, hourly:
 /** The tool's consent step, with the key that makes one agreement one machine: null when the user agreed to this quote, else the response to return. */
 async function agreeToQuote(server: McpServer, input: MachineCreateInput, quote: MachineQuote, key: { argument: "idempotency_key"; value: string; given: boolean }) {
   const { hourly_usd: hourly, authorization_usd: held } = quote;
-  if (!hourly || !held) return noPrice("machine", "varity_machines_create");
+  const storage = quote.additional_storage_gb;
+  if (typeof hourly !== "number" || !Number.isFinite(hourly) || hourly <= 0 ||
+      typeof held !== "number" || !Number.isFinite(held) || held <= 0 ||
+      (storage !== undefined && (!Number.isSafeInteger(storage) || storage < 0))) {
+    return noPrice("machine", "varity_machines_create");
+  }
   return askBeforePaying(server, {
     tool: "varity_machines_create", question: machineQuestion(input, quote, hourly, held), yes: "Yes, create it and start billing",
     confirm: input.confirm,

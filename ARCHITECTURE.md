@@ -228,13 +228,15 @@ or release state.
   went live (`durable_only`) is asked about as a new app after a failed first
   deploy; during one the answer is `DEPLOY_IN_PROGRESS`. A template uses its
   catalog `pricing.monthlyUsd`, and one question covers it and the `.env` names.
-  A machine uses its own quote: `authorization_usd` is both the hold and the
-  minimum charge once it has started, and only a delete ends billing. The
+  Without a dialog both local tools require exact `agreed_env_keys` for
+  creates and replacements with settings.
+  A machine's `authorization_usd` is its hold and minimum charge after
+  start. Only deletion ends billing. The
   gateway locks an app's price again at each start, so `varity_set_env` and
   `varity_redeploy` read the app first (`restartTerms`): when the app, its price
   or its billing state is not read, nothing is sent (`APP_NOT_READ`), and a new
-  price or a stopped billing is asked about with its price. The
-  $0.01 minimum of a deleted paid app is in the code: no route serves it.
+  price or stopped billing requires consent. No route serves the paid-app
+  deletion minimum, so omit its amount.
 - The question says what visitors notice (`visitors`, from the served
   `resource_profile.attached_resources`): the old copy stays in place, but with an
   attached database it stops for a short time, as any app may after a settings

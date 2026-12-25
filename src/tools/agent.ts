@@ -94,7 +94,7 @@ export async function templateDeployAccepted(template: TemplateMeta, name: strin
 
 function monthlyLabel(template: TemplateMeta): string {
   const monthly = template.pricing?.monthlyUsd;
-  if (typeof monthly !== "number" || !Number.isFinite(monthly)) return "price unavailable";
+  if (typeof monthly !== "number" || !Number.isFinite(monthly) || monthly < 0) return "price unavailable";
   return monthlyMaximum(monthly);
 }
 
@@ -151,10 +151,14 @@ async function templateInfo(id: string) {
   );
 }
 
-async function deployTemplate(
-  server: McpServer, tool: string, templateId: string,
-  { name: given, confirm, confirmReplace, agreed, envSource }: { name?: string; confirm?: boolean; confirmReplace?: boolean; agreed?: number; envSource?: TemplateEnvSource }
-) {
+interface TemplateInput {
+  name?: string; confirm?: boolean; confirm_replace?: boolean; agreed_monthly_max_usd?: number;
+  path?: string; env_file?: string; agreed_env_keys?: string[];
+}
+
+async function deployTemplate(server: McpServer, tool: string, templateId: string, input: TemplateInput, readEnv?: ProjectEnvReader) {
+  const { name: given, confirm, confirm_replace: confirmReplace, agreed_monthly_max_usd: agreed, agreed_env_keys: agreedKeys } = input;
+  const envSource: TemplateEnvSource | undefined = readEnv ? { read: readEnv, path: input.path, envFile: input.env_file } : undefined;
   // Without a name the platform makes one up for each create, so a repeated call would make a second app.
   const name = given || `${locatorName(templateId).slice(0, 54)}-${randomUUID().slice(0, 8)}`;
   let template!: TemplateMeta;
@@ -175,23 +179,26 @@ async function deployTemplate(
     const envFromFile = requiredEnv.length > 0 && envSource?.path !== undefined;
     if (template.private || (requiredEnv.length > 0 && !envFromFile)) return secureEnvRequired(template, requiredEnv, Boolean(envSource));
     const monthlyUsd = template.pricing?.monthlyUsd;
-    if (typeof monthlyUsd !== "number" || !Number.isFinite(monthlyUsd)) return noPrice("template", tool);
+    if (typeof monthlyUsd !== "number" || !Number.isFinite(monthlyUsd) || monthlyUsd < 0) return noPrice("template", tool);
     // One question covers the price and, for a template that needs them, the setting names.
     const names = `${requiredEnv.join(", ")} from your ${envSource?.envFile ?? ".env"} file`;
     const label = template.name ?? template.id;
+    const settings = envFromFile || agreedKeys !== undefined ? { names: requiredEnv, agreed: agreedKeys } : undefined;
     // A create with the name of a live app replaces that app (mcp#111): the same question as varity_deploy.
     const live = given ? await liveApp(name) : null;
     if (live) {
-      return "content" in live ? live : replaceQuestion(
+      if ("content" in live) return live;
+      const replacement = await replaceQuestion(
         name, live.app, { confirmReplace, agreedMonthlyUsd: agreed, image: true }, { tool, label: envFromFile ? `${label} and ${names}` : label, monthlyUsd }
       );
+      return replacement && "question" in replacement ? { ...replacement, settings } : replacement;
     }
     return {
       tool, confirm, yes: "Yes, deploy it and start billing",
       prices: [{ amount: monthlyUsd, agreed, argument: "agreed_monthly_max_usd" }],
       ...(given ? {} : { key: { argument: "name", value: name, given: false } }),
       question: `Deploy ${label} as ${name}${envFromFile ? ` with ${names}` : ""}? ${templateTerms(monthlyUsd)}`,
-      data: { template: template.id, name, price: { monthly_max_usd: monthlyUsd }, ...(envFromFile ? { keys: requiredEnv } : {}) },
+      settings, data: { template: template.id, name, price: { monthly_max_usd: monthlyUsd } },
     };
   };
   const first = await read();
@@ -239,6 +246,9 @@ async function sendTemplateDeploy(template: TemplateMeta, name: string | undefin
 
 /** `path` / `env_file` inputs, registered only when a local env reader is injected (stdio). */
 const envInputs = {
+  agreed_env_keys: z.array(z.string()).optional().describe(
+    "Only after the user agrees to send these settings. Copy the exact keys list from confirmation_required, in order. Names only, never values."
+  ),
   path: z
     .string()
     .optional()
@@ -297,10 +307,7 @@ export function registerTemplateTools(server: McpServer, readEnv?: ProjectEnvRea
         confirm_replace: confirmReplaceInput,
       },
     },
-    async ({ template, name, path, env_file, confirm, agreed_monthly_max_usd: agreed, confirm_replace: confirmReplace }: { template: string; name?: string; path?: string; env_file?: string; confirm?: boolean; agreed_monthly_max_usd?: number; confirm_replace?: boolean }) =>
-      deployTemplate(server, "varity_deploy_template", template, {
-        name, confirm, confirmReplace, agreed, envSource: readEnv ? { read: readEnv, path, envFile: env_file } : undefined,
-      })
+    async ({ template, ...input }) => deployTemplate(server, "varity_deploy_template", template, input, readEnv)
   );
 }
 
@@ -340,9 +347,10 @@ export function registerAgentTools(server: McpServer, readEnv?: ProjectEnvReader
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
       title: "Deploy an AI Agent Template",
       description:
-        "Backward-compatible alias for varity_deploy_template. Deploys only public certified templates with no required environment variables; private or secret-bearing templates are refused. " + ASKS_FIRST,
+        "Backward-compatible alias for varity_deploy_template. Deploys public certified templates. For required settings, pass the project folder as path; never put values in chat. " + ASKS_FIRST,
       inputSchema: {
         agent: z.string().describe("Template ID from varity_list_templates."),
+        ...(readEnv ? envInputs : {}),
         name: z
           .string()
           .optional()
@@ -352,7 +360,6 @@ export function registerAgentTools(server: McpServer, readEnv?: ProjectEnvReader
         confirm_replace: confirmReplaceInput,
       },
     },
-    async ({ agent, name, confirm, agreed_monthly_max_usd: agreed, confirm_replace: confirmReplace }) =>
-      deployTemplate(server, "varity_deploy_agent", agent, { name, confirm, confirmReplace, agreed })
+    async ({ agent, ...input }) => deployTemplate(server, "varity_deploy_agent", agent, input, readEnv)
   );
 }
