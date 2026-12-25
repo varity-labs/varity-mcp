@@ -7,7 +7,6 @@ import {
   createDeploymentApproval,
   createHostedRepository,
   deploySourceRevision,
-  getDeployment,
   hostedRouteUnavailable,
   PUBLIC_API_GET_TIMEOUT_MS,
   VarityPublicApiError,
@@ -89,7 +88,7 @@ export interface FolderDeploy {
   /** `Date.now()` when the tool call began, plus the time the user took to answer; every deadline counts from it. */
   startedAt: number;
   /** The price and replacement consent: runs after the folder is read (and packed) and before anything is sent. */
-  consent?: () => Promise<ToolResult | null>;
+  consent: (scope: "upload" | "private_copy") => Promise<ToolResult | { app: PublicDeployment | null; privateOnly: boolean }>;
   /** The price the user agreed to for a new app; undefined when a live app is replaced. */
   price?: () => DeployPrice | undefined;
 }
@@ -105,7 +104,7 @@ const TOO_LARGE_ACTION =
   "or deploy a prebuilt container image (image argument).";
 const MB = 1_000_000;
 
-type ToolResult = ReturnType<typeof errorResponse> | ReturnType<typeof successResponse>;
+export type ToolResult = ReturnType<typeof errorResponse> | ReturnType<typeof successResponse>;
 
 /** UTF-8 when the bytes round-trip and hold no NUL; otherwise base64 of the exact bytes. */
 function encode(path: string, data: Buffer): HostedChangeFile & { bytes: number } {
@@ -194,7 +193,7 @@ function refused(err: VarityPublicApiError, files: HostedChangeFile[]) {
 }
 
 /** A request's timeout: the default, cut to what is left before `deadlineAt` (ms since epoch). */
-function timeoutBefore(deadlineAt: number): number {
+export function timeoutBefore(deadlineAt: number): number {
   return Math.min(PUBLIC_API_GET_TIMEOUT_MS, deadlineAt - Date.now());
 }
 
@@ -243,10 +242,11 @@ async function withPacing<T>(send: () => Promise<T>, startedAt: number): Promise
       if (!(err instanceof VarityPublicApiError) || err.status !== 429 || err.retryAfterSeconds === undefined) return { err };
       const waitMs = (err.retryAfterSeconds + 1) * 1000 + Math.floor(Math.random() * 3000);
       const now = Math.max(Date.now(), wokeAt);
-      if (waits === PRIVATE_COPY_LIMITS.maxPacedWaits || now + waitMs > deadlineAt) return { err };
+      if (waits === PRIVATE_COPY_LIMITS.maxPacedWaits || now + waitMs >= deadlineAt) return { err };
       waits += 1;
       wokeAt = now + waitMs;
       await pacing.sleep(waitMs);
+      if (Date.now() >= deadlineAt) return { err: OUT_OF_TIME };
     }
   }
 }
@@ -281,6 +281,7 @@ function commitFailure(err: unknown, files: HostedChangeFile[], landed: boolean)
 
 /** The create's own refusal: null when the hosted route is unavailable (the caller's no-folder copy). */
 function createRefused(err: unknown): ToolResult | null {
+  if (err === OUT_OF_TIME || codeOf(err) === "FOLDER_SAVE_INCOMPLETE") return incomplete();
   if (!(err instanceof VarityPublicApiError)) return errorResponse("FOLDER_SAVE_FAILED", `Varity could not start saving this folder. ${NOTHING}`, AGAIN);
   if (hostedRouteUnavailable(err)) return null;
   if (err.code === "hosted_repository_name_in_use") {
@@ -334,17 +335,8 @@ export function appLookupRefusal(err: unknown, appName: string): ToolResult {
  * could not be read refuses (R8), because a create would drop a live app's
  * settings.
  */
-async function deployTarget(deploy: FolderDeploy): Promise<Target | ToolResult> {
-  const name = locatorName(deploy.appName);
-  // The create refuses such a name itself (400); there is nothing to look up.
-  if (name.length < 3) return { kind: "create" };
-  let app: PublicDeployment;
-  try {
-    app = await getDeployment(name, timeoutBefore(deploy.startedAt + PRIVATE_COPY_LIMITS.hardDeadlineMs));
-  } catch (err) {
-    if (err instanceof VarityPublicApiError && err.status === 404 && err.code === "deployment_not_found") return { kind: "create" };
-    return appLookupRefusal(err, deploy.appName);
-  }
+function deployTarget(deploy: FolderDeploy, app: PublicDeployment | null): Target | ToolResult {
+  if (!app) return { kind: "create" };
   if (app.deleted_at || app.status === "deleting" || app.status === "deleted") {
     return errorResponse(
       "APP_BEING_DELETED",
@@ -516,20 +508,21 @@ export async function deployPrivateCopy(collected: CollectedFolder, deploy: Fold
     return tooLarge("This folder needs more saves than one folder deploy allows.");
   }
 
-  // mcp#111: the caps above are local. Ask before the first request, then look
-  // the app up (deployTarget refuses everything but a served not-found).
-  const consent = deploy.consent ? await deploy.consent() : null;
-  if (consent) return consent;
-  return withProgress("Saving your folder and starting the deploy.", () => saveAndDeploy(collected, commits, deploy));
+  // Use the very app read for the retention question, including its post-dialog reread.
+  const consent = await deploy.consent("private_copy");
+  if ("content" in consent) return consent;
+  const target = deployTarget(deploy, consent.app);
+  if (!("kind" in target)) return target;
+  return withProgress("Saving your folder and starting the deploy.", () => saveAndDeploy(collected, commits, deploy, target));
 }
 
 /** The requests of a private-copy deploy, after its caps and its consent: save the folder, then update or create the app. */
-async function saveAndDeploy(collected: CollectedFolder, commits: HostedChangeFile[][], deploy: FolderDeploy): Promise<ToolResult | null> {
+async function saveAndDeploy(collected: CollectedFolder, commits: HostedChangeFile[][], deploy: FolderDeploy, target: Target): Promise<ToolResult | null> {
   const limits = PRIVATE_COPY_LIMITS;
-  const target = await deployTarget(deploy);
-  if (!("kind" in target)) return target;
 
-  const created = await withPacing(() => createHostedRepository(deploy.appName), deploy.startedAt);
+  const commitBy = deploy.startedAt + limits.commitDeadlineMs;
+  if (Date.now() >= commitBy) return incomplete();
+  const created = await withPacing(() => createHostedRepository(deploy.appName, commitBy), deploy.startedAt);
   if ("err" in created) return createRefused(created.err);
   const repo = created.value;
   if (target.kind === "revision" && !sameRepository(target.repositoryUrl, repo.full_name)) return nameInUse(deploy.appName);
@@ -538,7 +531,7 @@ async function saveAndDeploy(collected: CollectedFolder, commits: HostedChangeFi
   const branch = runBranch();
   let head: string | undefined;
   for (const [i, files] of commits.entries()) {
-    if (Date.now() - deploy.startedAt > limits.commitDeadlineMs) return incomplete();
+    if (Date.now() >= commitBy) return incomplete();
     const change: HostedChange = {
       repo: { owner: repo.owner, name: repo.name },
       base_ref: repo.default_branch || "main",

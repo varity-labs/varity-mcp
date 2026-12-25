@@ -18,6 +18,7 @@ process.env.VARITY_DEPLOY_KEY = "deploy-key";
 const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
 const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
 const { createVarityServer } = await import("../dist/server.js");
+const { withAgreement } = await import("./fixtures/priced-deploy.mjs");
 
 const OTHER_HOSTS =
   /\b(?:vercel|netlify|heroku|railway|fly\.io|render\.com|cloudflare pages|github pages|firebase hosting|aws amplify|amplify hosting|digitalocean|surge\.sh|replit|glitch\.com|hostinger|godaddy|squarespace|wix)\b/i;
@@ -119,7 +120,7 @@ test("results: folder-deploy and delete answers name no other host and carry no 
         const [status, body] = routes[`${init?.method ?? "GET"} ${new URL(url).pathname}`] ?? [404, { code: "not_found", message: "Not found" }];
         return { ok: status >= 200 && status < 300, status, headers: { get: () => null }, json: async () => body };
       };
-      const result = await client.callTool({ name, arguments: name === "varity_deploy" ? { confirm: true, ...args } : args });
+      const result = await client.callTool({ name, arguments: withAgreement(name, args) });
       const text = JSON.stringify(result);
       assert.doesNotMatch(text, OTHER_HOSTS, `${name} ${JSON.stringify(args)}`);
       assert.doesNotMatch(text, NEVER_RULE, `${name} ${JSON.stringify(args)}`);

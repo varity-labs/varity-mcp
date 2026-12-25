@@ -18,7 +18,7 @@ delete process.env["VARITY_API_KEY"];
 const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
 const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
 const { createVarityServer } = await import("../dist/server.js");
-const { DEPLOY_PRICE } = await import("./fixtures/priced-deploy.mjs");
+const { DEPLOY_PRICE, withAgreement, runningApp } = await import("./fixtures/priced-deploy.mjs");
 const api = await import("../dist/utils/public-api.js");
 
 const payload = (response) => JSON.parse(response.content[0].text);
@@ -48,7 +48,7 @@ async function call(routes, name, args = {}) {
   const client = await connect();
   const stub = stubGateway(routes);
   try {
-    return { out: payload(await client.callTool({ name, arguments: ["varity_deploy", "varity_deploy_template", "varity_deploy_agent"].includes(name) ? { confirm: true, ...args } : args })), calls: stub.calls };
+    return { out: payload(await client.callTool({ name, arguments: withAgreement(name, args) })), calls: stub.calls };
   } finally {
     stub.restore();
     await client.close();
@@ -169,7 +169,7 @@ test("an undeclared argument is refused with the accepted names", async () => {
   const result = await client.callTool({ name: "varity_deploy_status", arguments: { bogus: 1 } });
   await client.close();
   assert.equal(result.isError, true);
-  assert.match(result.content[0].text, /Unknown argument\. varity_deploy_status accepts only: deployment_id, path, limit/);
+  assert.match(result.content[0].text, /Unknown argument\. varity_deploy_status accepts only: deployment_id, deployment, path, limit/);
 });
 
 // FX-1 (#1107): producer bodies as captured, with `credit_policy` removed. LIVE_1_14_185 is
@@ -334,7 +334,7 @@ test("redeploy on a static app says what redeploy restarts and how to ship, neve
     [409, { code: "restart_unavailable", message: "This deployment cannot be restarted from saved configuration.", action: "Redeploy re-applies the saved configuration when a restart is not possible.", retryable: false }],
     [501, { code: "restart_unavailable", message: "A verified app restart is not available yet.", retryable: false }],
   ]) {
-    const { out } = await call({ "/api/deployments/site-1/redeploy": [status, body] }, "varity_redeploy", { name: "site-1" });
+    const { out } = await call({ "/api/deployments/site-1": runningApp("static"), "/api/deployments/site-1/redeploy": [status, body] }, "varity_redeploy", { name: "site-1" });
     assert.equal(out.error.code, body.code);
     assert.match(out.error.message, /restarts dynamic and container apps only/);
     assert.match(out.error.suggestion, /static site/);
@@ -351,7 +351,7 @@ test("redeploy on a static app says what redeploy restarts and how to ship, neve
 
 test("a retryable redeploy refusal keeps its retry guidance", async () => {
   const { out } = await call({
-    "/api/deployments/api-1/redeploy": [503, { code: "restart_unavailable", message: "The restart could not be accepted right now.", action: "Retry in a moment.", retryable: true }],
+    "/api/deployments/api-1": runningApp("dynamic"), "/api/deployments/api-1/redeploy": [503, { code: "restart_unavailable", message: "The restart could not be accepted right now.", action: "Retry in a moment.", retryable: true }],
   }, "varity_redeploy", { name: "api-1" });
   assert.equal(out.error.suggestion, "Retry in a moment.");
 });
@@ -515,7 +515,7 @@ test("J-6: deploy_template states the deployment id exactly as varity_deploy doe
   const run = "c03844ee-29dd-48f6-8891-602373984724";
   const template = await call({
     "/api/templates/uptime-kuma": [200, { template: UPTIME_KUMA }],
-    "/api/templates/uptime-kuma/deploy": [202, { id, app_name: "j2326-kuma", run_id: run }],
+    "/api/deployments/j2326-kuma": [404, { code: "deployment_not_found" }], "/api/templates/uptime-kuma/deploy": [202, { id, app_name: "j2326-kuma", run_id: run }],
     [`/api/deployments/runs/${run}`]: [200, { public_status: "deploying" }],
   }, "varity_deploy_template", { template: "uptime-kuma", name: "j2326-kuma" });
   const deploy = await call({

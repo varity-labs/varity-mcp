@@ -33,12 +33,18 @@ export interface CallContext {
   signal?: AbortSignal;
   /** Sends one MCP progress message; absent when the client gave no progress token. */
   progress?: (message: string) => Promise<void>;
+  /** Absolute folder deadline, adjusted only for elapsed dialog time. */
+  deadlineAt?: () => number;
 }
 
 const callContext = new AsyncLocalStorage<CallContext>();
 
 export function runInCallContext<T>(context: CallContext, fn: () => T): T {
   return callContext.run(context, fn);
+}
+
+export function withRequestDeadline<T>(deadlineAt: () => number, work: () => T): T {
+  return runInCallContext({ ...currentCall(), deadlineAt }, work);
 }
 
 /**
@@ -309,8 +315,8 @@ export interface PublicDeployment {
   /** `registry_durable`, `durable_only` (never went live) or `registry_legacy` (public-deployment-view.ts). */
   membership?: string;
   deleted_at?: string | null;
-  /** What the active release serves: a repository URL for a repository deploy. */
-  source?: { type?: string; repository_url?: string } | null;
+  source?: { type?: string; repository_url?: string } | null; // what the active release serves: a repository URL for a repository deploy
+  resource_profile?: { persistent_storage_gb?: number | null; attached_resources?: Array<{ service?: string; size_gb?: number }> } | null; // null when unknown; `size_gb` above 0 is a database that keeps data
 }
 
 export interface PublicLogLine {
@@ -352,6 +358,7 @@ export interface PublicApiRequestOptions {
   raw?: { data: Uint8Array; contentType: string };
   /** Overrides `PUBLIC_API_GET_TIMEOUT_MS` (an upload of a large archive). */
   timeoutMs?: number;
+  startBefore?: number;
   /** Extra request headers (an approval id); never the key, idempotency or content headers. */
   headers?: Record<string, string>;
   /** Starts or changes something the user pays for: never sent once the client has ended the call. */
@@ -383,15 +390,17 @@ async function sendRequest<T>(
   if (options.paid && callSignal()?.aborted) {
     throw new VarityPublicApiError("The client ended this call, so this request was not sent.", "CALL_ENDED");
   }
+  const body = options.raw ? options.raw.data : options.body === undefined ? undefined : JSON.stringify(options.body);
+  // Sample after credentials and encoding, including retries and billing-error reads.
+  const now = Date.now();
+  const left = (currentCall().deadlineAt?.() ?? Infinity) - now;
+  if (left <= 0 || now >= (options.startBefore ?? Infinity)) {
+    throw new VarityPublicApiError("Time ran out before sending the request.", "FOLDER_SAVE_INCOMPLETE");
+  }
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), options.timeoutMs ?? PUBLIC_API_GET_TIMEOUT_MS);
+  const timeout = setTimeout(() => controller.abort(), Math.min(left, options.timeoutMs ?? PUBLIC_API_GET_TIMEOUT_MS));
   try {
-    const res = await fetch(`${INFRASTRUCTURE.GATEWAY}${path}`, {
-      method,
-      headers,
-      body: (options.raw ? options.raw.data : options.body === undefined ? undefined : JSON.stringify(options.body)) as BodyInit | undefined,
-      signal: controller.signal,
-    });
+    const res = await fetch(`${INFRASTRUCTURE.GATEWAY}${path}`, { method, headers, body: body as BodyInit | undefined, signal: controller.signal });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       const body = data as { code?: string; error?: unknown; message?: string; action?: string };
@@ -449,17 +458,10 @@ export async function listDeployments(): Promise<PublicDeployment[]> {
 
 export async function getDeployment(id: string, timeoutMs?: number): Promise<PublicDeployment> {
   const data = await publicApiRequest<{ deployment?: PublicDeployment }>(
-    "GET",
-    `/api/deployments/${encodeURIComponent(id)}`,
-    timeoutMs === undefined ? {} : { timeoutMs }
+    "GET", `/api/deployments/${encodeURIComponent(id)}`, { timeoutMs }
   );
   if (!data.deployment) {
-    throw new VarityPublicApiError(
-      "Deployment not found.",
-      "DEPLOYMENT_NOT_FOUND",
-      404,
-      "Check the deployment id or app slug."
-    );
+    throw new VarityPublicApiError("Deployment not found.", "DEPLOYMENT_NOT_FOUND", 404, "Check the deployment id or app slug.");
   }
   return data.deployment;
 }
@@ -560,9 +562,9 @@ export interface UploadSourceSlot {
 }
 
 /** `POST /api/deployments/sources` — 201 {source_id, upload_url, max_bytes, expires_at}. */
-export async function createUploadSource(): Promise<UploadSourceSlot> {
+export async function createUploadSource(timeoutMs?: number): Promise<UploadSourceSlot> {
   const slot = await publicApiRequest<Partial<UploadSourceSlot>>("POST", "/api/deployments/sources", {
-    body: { format: "tar.gz" },
+    body: { format: "tar.gz" }, timeoutMs,
   });
   if (
     typeof slot.source_id !== "string" ||
@@ -585,31 +587,26 @@ export async function createUploadSource(): Promise<UploadSourceSlot> {
 const UPLOAD_TIMEOUT_MS = 10 * 60_000;
 
 /** `PUT <upload_url>` with the archive; 200 seals it. Refusals carry the served code. */
-export async function uploadSourceArchive(slot: UploadSourceSlot, archive: Uint8Array): Promise<void> {
+export async function uploadSourceArchive(slot: UploadSourceSlot, archive: Uint8Array, timeoutMs = UPLOAD_TIMEOUT_MS): Promise<void> {
   const method = (slot.upload_method ?? "PUT").toUpperCase();
   await publicApiRequest(method === "POST" ? "POST" : "PUT", slot.upload_url, {
     raw: { data: archive, contentType: "application/gzip" },
-    timeoutMs: UPLOAD_TIMEOUT_MS,
+    timeoutMs: Math.min(timeoutMs, UPLOAD_TIMEOUT_MS),
   });
 }
 
 /** `POST /api/deployments` from a sealed upload source; attribution rides in `source.client`. */
 export async function createUploadDeployment(
-  request: Record<string, unknown>,
-  sourceId: string
+  request: Record<string, unknown>, sourceId: string, timeoutMs?: number
 ): Promise<PublicRunAcceptance> {
   return idempotentCreate<PublicRunAcceptance>(
     "/api/deployments",
     { ...request, source: { type: "upload", source_id: sourceId, client: "mcp" } },
-    "mcp-deploy"
+    "mcp-deploy", timeoutMs
   );
 }
 
-/**
- * A private repository Varity keeps for the caller (gateway
- * `createHostedRepository`): `<owner prefix>-<name>` in Varity's hosted org.
- * Creation is idempotent by name.
- */
+/** Private `<owner prefix>-<name>` in Varity's hosted org. Creation is idempotent by name. */
 export interface HostedRepository {
   id: number;
   owner: string;
@@ -619,9 +616,9 @@ export interface HostedRepository {
 }
 
 /** `POST /api/github/hosted-repositories {name}` — 201 `{repository}`. */
-export async function createHostedRepository(name: string): Promise<HostedRepository> {
+export async function createHostedRepository(name: string, startBefore: number): Promise<HostedRepository> {
   const data = await publicApiRequest<{ repository?: Partial<HostedRepository> }>("POST", "/api/github/hosted-repositories", {
-    body: { name },
+    body: { name }, startBefore,
   });
   const repo = data.repository;
   if (!repo || typeof repo.owner !== "string" || typeof repo.name !== "string" || typeof repo.full_name !== "string") {
@@ -913,7 +910,7 @@ export async function deleteMachine(
  */
 export async function getPublicProfilePricing(
   profile: string | undefined,
-  options: { persistent_gb?: number; preset?: string } = {}
+  options: { persistent_gb?: number; preset?: string; services?: string } = {}
 ): Promise<Record<string, unknown>> {
   const query = new URLSearchParams();
   for (const [name, value] of Object.entries({ profile, ...options })) if (value) query.set(name, String(value));

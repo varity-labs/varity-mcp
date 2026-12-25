@@ -1,23 +1,24 @@
-import { ownVolumeRefusal } from "../utils/serving-status.js";
+import { z } from "zod";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { successResponse, errorResponse } from "../utils/responses.js";
-import { getDeployment, redeploy, VarityPublicApiError } from "../utils/public-api.js";
+import { redeploy, VarityPublicApiError } from "../utils/public-api.js";
 import { lifecycleAcceptance } from "../utils/lifecycle-acceptance.js";
 import { INFRASTRUCTURE } from "../utils/endpoints.js";
 import { deploymentRef } from "../utils/deployment-ref.js";
-import { restartHold } from "./deploy-price.js";
+import { agreedRestartInput, askBeforePaying, changeQuestion, type Asked } from "../utils/ask-user.js";
+import { readAppToRestart, restartHold, restartTerms } from "./deploy-price.js";
 
 /** `varity_redeploy` → `POST /api/deployments/:name/redeploy` through the one public-API client. */
 export async function redeployAccepted(
   name: string,
   accepted: Awaited<ReturnType<typeof redeploy>>,
-  billing?: Parameters<typeof restartHold>[0]
+  hold = restartHold(null)
 ) {
   const acceptance = await lifecycleAcceptance(accepted);
   return successResponse(
     { name, action: "redeploy", ...acceptance },
     acceptance.run_id
-      ? `Restart of the last release accepted for "${name}" on the same app URL (run ${acceptance.run_id}, status ${acceptance.public_status === "live" ? "deployed" : acceptance.public_status ?? "unobserved"}). Track its terminal outcome with varity_deploy_status. ${restartHold(billing)}`
+      ? `Restart of the last release accepted for "${name}" on the same app URL (run ${acceptance.run_id}, status ${acceptance.public_status === "live" ? "deployed" : acceptance.public_status ?? "unobserved"}). Track its terminal outcome with varity_deploy_status. ${hold}`
       : `The restart request for "${name}" returned no run. The terminal outcome is not proven; inspect varity_deploy_status before retrying.`
   );
 }
@@ -34,22 +35,38 @@ export function registerRedeployTool(server: McpServer): void {
         "code, push it and call varity_deploy again with the same app_name. An app with no successful release cannot " +
         "be restarted. Redeploy restarts dynamic and container apps only; for a static site, push the change and " +
         "call varity_deploy again with the same app_name. Configure secrets through an approved secret-safe interface. " +
-        `To create a NEW deployment instead, use varity_deploy. ${restartHold(null)}`,
+        "To create a NEW deployment instead, use varity_deploy. " +
+        "An app with an attached database stops for a short time while it restarts, and its data is kept; the user is asked first, also when the restart changes the app's price or starts its billing again. When the app or its price cannot be read, nothing is restarted. " +
+        "If the answer is confirmation_required, show the user that question and call again with confirm: true (and the agreed price, if that answer gives one) only if they agree. " +
+        restartHold(null),
       inputSchema: {
         name: deploymentRef()
           .describe(
             "The subdomain / app name of the existing deployment to redeploy, the slug in https://varity.app/<name>/. Example: 'my-api'."
           ),
+        confirm: z
+          .boolean()
+          .optional()
+          .describe("Set to true only after the user agreed to the question this tool returned (needed when this editor cannot ask the user itself)."),
+        agreed_monthly_max_usd: agreedRestartInput,
       },
     },
-    async ({ name }) => {
+    async ({ name, confirm, agreed_monthly_max_usd }) => {
       try {
-        const app = await getDeployment(name).catch(() => null);
-        if (app?.own_volume === true) return ownVolumeRefusal();
-        const accepted = await redeploy(name);
-        // What the new run holds comes from the app's served price; unread, the text names no amount.
-        const billing = app?.billing;
-        return await redeployAccepted(name, accepted, billing);
+        let hold = "";
+        const read = async (): Promise<Asked> => {
+          const app = await readAppToRestart(name);
+          if ("content" in app) return app;
+          const terms = restartTerms(name, app, agreed_monthly_max_usd);
+          if ("content" in terms) return terms;
+          hold = terms.hold;
+          return terms.asks ? changeQuestion({
+            question: `Restart ${name}? ${terms.text}`, prices: terms.prices, yes: "Yes, restart the app", confirm, data: { app_name: name },
+          }) : null;
+        };
+        const declined = await askBeforePaying(server, await read(), read);
+        if (declined) return declined;
+        return await redeployAccepted(name, await redeploy(name), hold);
       } catch (err) {
         if (err instanceof VarityPublicApiError && err.status === 404) {
           return errorResponse(

@@ -1,4 +1,3 @@
-import { ownVolumeRefusal, servingStatus, servingLabel } from "../utils/serving-status.js";
 import { z } from "zod";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { successResponse, errorResponse } from "../utils/responses.js";
@@ -8,14 +7,16 @@ import {
   createUploadSource,
   uploadSourceArchive,
   getDeployment,
+  withRequestDeadline,
   VarityPublicApiError,
+  type PublicDeployment,
 } from "../utils/public-api.js";
 import { acceptanceSummary, checkStatusAction, lifecycleAcceptance, startUnconfirmed } from "../utils/lifecycle-acceptance.js";
-import { agreedPlanInputs, askBeforePaying, confirmInput, noPrice } from "../utils/ask-user.js";
+import { agreedPlanInputs, askBeforePaying, confirmInput, confirmReplaceInput, folderQuestion, type Asked } from "../utils/ask-user.js";
 import { withProgress } from "../utils/progress.js";
 import type { CollectedFolder, PackedFolder } from "./pack.js";
-import { acceptedPrice, newAppQuestion, readDeployPrice, restartHold, type DeployPrice } from "./deploy-price.js";
-import { appLookupRefusal, deployPrivateCopy, type FolderDeploy } from "./deploy-private-copy.js";
+import { acceptedPrice, newAppQuestion, nextMonthly, priceRefusal, readDeployPrice, replaceQuestion, type Consent, type DeployPrice } from "./deploy-price.js";
+import { appLookupRefusal, deployPrivateCopy, locatorName, PRIVATE_COPY_LIMITS, timeoutBefore, type FolderDeploy, type ToolResult } from "./deploy-private-copy.js";
 import {
   ARCHIVE_REFUSALS,
   deployDescription,
@@ -30,19 +31,12 @@ import {
 } from "./deploy-copy.js";
 
 /**
- * `varity_deploy` → `POST /api/deployments` through the one public-API client
- * (no CLI subprocess). The body is the same public create contract
- * the CLI sends (`app_name`, `repo_url` | `image`, `port`, `volume_*`); the
- * control plane owns framework detection, hosting, build and lifecycle. The
+ * `varity_deploy` → `POST /api/deployments` through the public API (no CLI).
  * MCP only names the source: an explicit repo/image, else (stdio only) the
  * project's `origin` remote through the injected `LocalSource`. A folder with
  * no public GitHub repo (no `origin`, or one Varity cannot read) is collected
- * and uploaded through IF-UPLOAD (`POST /api/deployments/sources`, then a PUT
- * of the archive, then a create naming the sealed `source_id`); while that
- * route is unavailable it is saved as a private copy Varity keeps and
- * deployed from its commit (`deploy-private-copy.ts`). The remote toolset registers this
- * tool without a local source, so its schema has no `path` and this module
- * reads no file.
+ * and uploaded through IF-UPLOAD (slot, archive, sealed source_id) or saved
+ * as a private copy and deployed from its commit. Remote has no local source.
  */
 
 /** A project folder, its `origin` remote, its walk and its packer; stdio only (`deploy-local-source.ts`). */
@@ -104,13 +98,12 @@ function unreadableRepository(canUpload: boolean, state: UploadState): [string, 
   const cases: Record<"available" | "unknown" | "unavailable" | "hosted", [string, string]> = {
     available: [
       message,
-      "Offer this first, in plain words: \"I'll upload your project folder to Varity instead; nothing is published to GitHub.\" " +
-        "Then call varity_deploy again with path set to the project folder and source \"upload\" (no repo_url). " +
+      "Ask first, then try varity_deploy with path set to the project folder (no repo_url). Varity may save a private copy. " +
         developerPaths,
     ],
     unknown: [
       message,
-      "If the user wants their own folder online, you may try varity_deploy with path set to the project folder and source \"upload\", " +
+      "With permission to send the code and save a private copy, you may try varity_deploy with path set to the project folder (no repo_url), " +
         "but do not promise it works: if it answers UPLOAD_UNAVAILABLE, Varity can't take a folder from this computer yet. " +
         developerPaths,
     ],
@@ -214,23 +207,27 @@ async function deployFolder(local: LocalSource, folder: string, deploy: FolderDe
       return packRefusal(err, folder);
     }
   }
-  let consentChecked = false;
   if (packed) {
     // The folder is readable and packable: ask before the first upload request.
     // If the route is off, the private copy asks its own gate after its caps.
-    const consent = deploy.consent ? await deploy.consent() : null;
-    if (consent) return consent;
-    consentChecked = Boolean(deploy.consent);
+    const consent = await deploy.consent("upload");
+    if ("content" in consent) return consent;
+    if (consent.privateOnly) return (await deployPrivateCopy(collected, deploy)) ?? folderUnavailable("upload");
     const archive = packed;
     const upload = await withProgress("Uploading your folder and starting the deploy.", () => uploadFolder(archive, deploy, state));
     if (upload.kind === "done") return upload.result;
     offAnswer = upload.answer;
   }
-  const privateDeploy = consentChecked ? { ...deploy, consent: undefined } : deploy;
-  return (await deployPrivateCopy(collected, privateDeploy)) ?? offAnswer ?? folderUnavailable("upload");
+  return (await deployPrivateCopy(collected, deploy)) ?? offAnswer ?? folderUnavailable("upload");
 }
 
 async function uploadFolder(packed: PackedFolder, deploy: FolderDeploy, state: UploadState): Promise<UploadOutcome> {
+  const hardAt = deploy.startedAt + PRIVATE_COPY_LIMITS.hardDeadlineMs;
+  const deployBy = deploy.startedAt + PRIVATE_COPY_LIMITS.deployDeadlineMs;
+  const expired = (): UploadOutcome => ({
+    kind: "done",
+    result: errorResponse("FOLDER_SAVE_INCOMPLETE", "Time ran out before deployment started.", "Retry with the same folder and app name."),
+  });
   // `uploadError` marks the route off; that answer is the "off" outcome.
   const failed = (err: unknown, step: "upload" | "deploy"): UploadOutcome => {
     const answer = uploadError(err, step, state, deploy.appName);
@@ -238,7 +235,8 @@ async function uploadFolder(packed: PackedFolder, deploy: FolderDeploy, state: U
   };
   let sourceId: string;
   try {
-    const slot = await createUploadSource();
+    if (Date.now() > deployBy) return expired();
+    const slot = await createUploadSource(timeoutBefore(hardAt));
     if (packed.archive.length > slot.max_bytes) {
       return {
         kind: "done",
@@ -249,7 +247,8 @@ async function uploadFolder(packed: PackedFolder, deploy: FolderDeploy, state: U
         ),
       };
     }
-    await uploadSourceArchive(slot, packed.archive);
+    if (Date.now() > deployBy) return expired();
+    await uploadSourceArchive(slot, packed.archive, hardAt - Date.now());
     state.upload = "available";
     sourceId = slot.source_id;
   } catch (err) {
@@ -257,11 +256,12 @@ async function uploadFolder(packed: PackedFolder, deploy: FolderDeploy, state: U
   }
   let accepted: Awaited<ReturnType<typeof createUploadDeployment>>;
   try {
-    accepted = await createUploadDeployment({ app_name: deploy.appName, ...deploy.volume }, sourceId);
+    if (Date.now() > deployBy) return expired();
+    accepted = await createUploadDeployment({ app_name: deploy.appName, ...deploy.volume }, sourceId, timeoutBefore(hardAt));
   } catch (err) {
     return failed(err, "deploy");
   }
-  const acceptance = await lifecycleAcceptance(accepted);
+  const acceptance = await lifecycleAcceptance(accepted, timeoutBefore(hardAt));
   const agreed = acceptedPrice(deploy.price?.());
   const secrets = packed.secretPaths;
   const notes = [
@@ -296,26 +296,32 @@ function folderName(folder: string): string {
 }
 
 /**
- * mcp#111: a deploy to an already-live app name replaces that app, so ask
- * before any create or upload. Only a served `deployment_not_found` proves no
- * app exists; every other read failure is an unread answer and sends nothing.
+ * The app this deploy would replace, null when there is none, or the refusal
+ * of a read that proves neither. Only a served `deployment_not_found` proves
+ * no app exists; every other read failure is an unread answer and sends nothing.
+ * An app that never went live has nothing to replace and no price: a failed
+ * one is deployed as a new app, one still in its first deploy is waited for.
+ * The app is read under the name the gateway gives it, where the create lands.
  */
-async function replaceConsent(appName: string, folder: boolean) {
+export async function liveApp(appName: string, folderTimeout?: number): Promise<{ app: PublicDeployment } | null | ToolResult> {
+  const name = locatorName(appName);
   try {
-    const existing = await getDeployment(appName);
-    if (existing.deleted_at || existing.status === "deleting" || existing.status === "deleted") return null;
-    if (existing.own_volume === true) return ownVolumeRefusal();
-    const proof = servingStatus(existing);
-    return successResponse(
-      { confirmation_required: true, app_name: appName, live: proof.state === "unverified" ? null : proof.state === "live", serving_status: proof, sent: false },
-      `An app named ${appName} already exists at ${existing.public_url ?? existing.url ?? "its current address"}. Serving: ${servingLabel(proof)}. ` +
-        `Deploying replaces its current code and starts a new run at the same price, unless the new code needs another plan. ${restartHold(existing.billing)} ` +
-        "Nothing has been sent yet. Call varity_deploy again with confirm_replace: true to update it, or pass a different app_name."
-    );
+    // A name that is too short for Varity is read as given; its create is refused (400).
+    const app = await getDeployment(name.length < 3 ? appName : name, folderTimeout);
+    if (app.deleted_at || app.status === "deleting" || app.status === "deleted") return folderTimeout === undefined ? null : { app };
+    if (app.membership === "durable_only" && app.status === "failed" && !app.own_volume && !(app.resource_profile?.persistent_storage_gb ?? 0)) return null;
+    if (app.membership === "durable_only" && app.status === "deploying") {
+      return errorResponse(
+        "DEPLOY_IN_PROGRESS",
+        `The first deploy of ${appName} is still running, so nothing was sent, deployed or charged again.`,
+        `Call varity_deploy_status with "${appName}" until it shows live or failed. Deploy again only to send newer code.`
+      );
+    }
+    return { app };
   } catch (err) {
     if (err instanceof VarityPublicApiError && err.status === 404 && err.code === "deployment_not_found") return null;
     // A folder lookup shares the private-copy locator's R8 copy; repo/image keep the served refusal.
-    if (folder) return appLookupRefusal(err, appName);
+    if (folderTimeout !== undefined) return appLookupRefusal(err, appName);
     if (err instanceof VarityPublicApiError) {
       // The lookup was itself refused (billing, auth, outage). Surface that
       // refusal unchanged and send nothing, rather than deploying blind or
@@ -330,50 +336,59 @@ async function replaceConsent(appName: string, folder: boolean) {
   }
 }
 
-/** The user's answers a deploy call carries, and what its price depends on. */
-interface Consent {
-  confirm?: boolean;
-  confirmReplace?: boolean;
-  agreedLargestUsd?: number;
-  agreedSmallestUsd?: number;
-  image: boolean;
-  volumeGb?: number;
-  /** Set once the user agreed to this call's price: it is asked once per call. */
-  price?: DeployPrice;
-  /** How long the user took to answer. The deadlines of a folder deploy do not count it. */
-  answerMs: number;
+/**
+ * What must be agreed to before this deploy sends anything, read now. A live
+ * app asks to be replaced (`confirm_replace: true` agrees to nothing else); any
+ * other name is a new app, which states its served price (`confirm: true`).
+ */
+async function deployQuestion(appName: string, consent: Consent, app: PublicDeployment | null): Promise<Asked> {
+  if (app) return replaceQuestion(appName, app, consent);
+  try {
+    consent.price = await readDeployPrice(consent.image, consent.volumeGb);
+  } catch (err) {
+    return priceRefusal(err);
+  }
+  const { largest_plan_monthly_max_usd: largest, app_monthly_max_usd: smallest, static_site_monthly_usd: site } = consent.price;
+  return {
+    tool: "varity_deploy", question: newAppQuestion(appName, consent.price, consent.volumeGb), yes: "Yes, deploy it and start billing", confirm: consent.confirm,
+    prices: [
+      { amount: largest, agreed: consent.agreedMonthlyUsd, argument: "agreed_monthly_max_usd" },
+      { amount: smallest, agreed: consent.agreedSmallestUsd, argument: "agreed_smallest_plan_usd" },
+      ...(site === undefined ? [] : [{ amount: site, agreed: consent.agreedStaticSiteUsd, argument: "agreed_static_site_usd" as const }]),
+    ],
+    data: { app_name: appName, live: false, price: consent.price },
+  };
 }
 
-/**
- * Ask before create or upload. Replace consent uses `confirm_replace: true`,
- * which does not cover the price of a new app (`askBeforePaying`).
- */
-async function deployConsent(server: McpServer, appName: string, consent: Consent, folder = false) {
-  const live = await replaceConsent(appName, folder);
-  if (live && "isError" in live && live.isError) return live;
-  if (live) return consent.confirmReplace === true ? null : live;
-  if (consent.price) return null;
-  let price: DeployPrice;
-  try {
-    price = await readDeployPrice(consent.image, consent.volumeGb);
-  } catch (err) {
-    const refused = err instanceof VarityPublicApiError && err.status !== undefined && err.status < 500 ? err : null;
-    if (!refused) return noPrice("deploy", "varity_deploy");
-    return errorResponse(refused.code, `${refused.message} Nothing was deployed or charged.`, refused.action ?? "Check the request and retry.");
-  }
-  const question = newAppQuestion(appName, price, consent.volumeGb);
-  const askedAt = Date.now();
-  const refusal = await askBeforePaying(server, {
-    tool: "varity_deploy", question, yes: "Yes, deploy it and start billing", confirm: consent.confirm,
-    prices: [
-      { amount: price.largest_plan_monthly_max_usd, agreed: consent.agreedLargestUsd, argument: "agreed_monthly_max_usd" },
-      { amount: price.app_monthly_max_usd, agreed: consent.agreedSmallestUsd, argument: "agreed_smallest_plan_usd" },
-    ],
-    data: { app_name: appName, live: false, price },
-  });
-  consent.answerMs += Date.now() - askedAt;
-  if (!refusal) consent.price = price;
-  return refusal;
+type DeployConsent = Consent & { startedAt: number; confirm_upload?: boolean; confirm_private_copy?: boolean };
+
+/** Recheck the target and price for each distinct way of sending files. */
+async function deployConsent(server: McpServer, appName: string, consent: DeployConsent, scope?: "upload" | "private_copy" | "origin") {
+  let app: PublicDeployment | null = null;
+  let privateOnly = false;
+  const read = async (): Promise<Asked> => {
+    const start = consent.startedAt + consent.answerMs;
+    const expired = () => scope === "private_copy" ? Date.now() >= start + PRIVATE_COPY_LIMITS.commitDeadlineMs
+      : scope && Date.now() > start + PRIVATE_COPY_LIMITS.deployDeadlineMs;
+    const late = () => errorResponse("FOLDER_SAVE_INCOMPLETE", "Time ran out before deployment started.", "Retry with the same folder.");
+    if (expired()) return late();
+    const live = await liveApp(appName, scope ? timeoutBefore(start + PRIVATE_COPY_LIMITS.hardDeadlineMs) : undefined);
+    if (expired()) return late();
+    if (live && "content" in live) return live;
+    app = live?.app ?? null;
+    // A revision keeps storage. If we cannot price an upload adding a volume, only a revision is safe.
+    const revision = (scope === "upload" || scope === "private_copy") && consent.volumeGb && app?.runtime === "dynamic" &&
+      app.source?.type === "repository" && app.membership !== "durable_only" && app.membership !== "registry_legacy";
+    privateOnly = Boolean(revision && (scope === "private_copy" || nextMonthly(app?.billing, consent.volumeGb) === null));
+    if (privateOnly && scope === "upload") return null;
+    consent.price = undefined;
+    const asked = await deployQuestion(appName, privateOnly ? { ...consent, volumeGb: undefined } : consent, app);
+    if (expired()) return late();
+    if (privateOnly && asked && "question" in asked) asked.question += " This update keeps the existing storage settings.";
+    return scope && scope !== "origin" ? folderQuestion(asked, scope, consent) : asked;
+  };
+  const refusal = await askBeforePaying(server, await read(), read, consent);
+  return refusal ?? { app, privateOnly };
 }
 
 export function registerDeployTool(server: McpServer, localSource?: LocalSource): void {
@@ -381,6 +396,8 @@ export function registerDeployTool(server: McpServer, localSource?: LocalSource)
   const pathInput = {
     path: z.string().optional().describe(PATH_DESCRIPTION),
     source: z.enum(["upload"]).optional().describe(SOURCE_DESCRIPTION),
+    confirm_upload: z.boolean().optional().describe("Only after the user agrees to send local files for this upload. Does not authorize a retained private copy."),
+    confirm_private_copy: z.boolean().optional().describe("Only after separate permission to send local files and keep a private copy until deployment deletion."),
   };
   server.registerTool(
     "varity_deploy",
@@ -424,7 +441,7 @@ export function registerDeployTool(server: McpServer, localSource?: LocalSource)
           .int()
           .optional()
           .describe(
-            "Persistent volume size in GB for the app container (prevents restarts and settings changes). " +
+            "Persistent volume size in GB for the app container. An app with its own volume cannot be restarted or given new settings or a new version. " +
             "Use for stateful apps (databases, n8n, Ghost, etc.). Requires volume_path."
           ),
         volume_path: z
@@ -436,31 +453,34 @@ export function registerDeployTool(server: McpServer, localSource?: LocalSource)
           ),
         confirm: confirmInput,
         ...agreedPlanInputs,
-        confirm_replace: z
-          .boolean()
-          .optional()
-          .describe(
-            "Set to true only after the user agrees to replace the app that already uses this app_name: " +
-            "deploying to a live app name starts a new run on it. It does not agree to the price of a new app. " +
-            "Without it, a deploy to a live app name returns confirmation_required and sends nothing."
-          ),
+        confirm_replace: confirmReplaceInput,
       },
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
     },
-    async ({ path, source, repo_url, app_name, image, port, volume_size, volume_path, confirm, agreed_monthly_max_usd, agreed_smallest_plan_usd, confirm_replace }: {
-      path?: string; source?: "upload"; repo_url?: string; app_name?: string; image?: string; port?: number; volume_size?: number; volume_path?: string; confirm?: boolean; agreed_monthly_max_usd?: number; agreed_smallest_plan_usd?: number; confirm_replace?: boolean;
+    async ({ path, source, repo_url, app_name, image, port, volume_size, volume_path, confirm, agreed_monthly_max_usd, agreed_smallest_plan_usd, agreed_largest_plan_usd, agreed_static_site_usd, confirm_replace, confirm_upload, confirm_private_copy }: {
+      confirm_upload?: boolean; confirm_private_copy?: boolean;
+      path?: string; source?: "upload"; repo_url?: string; app_name?: string; image?: string; port?: number; volume_size?: number; volume_path?: string; confirm?: boolean; agreed_monthly_max_usd?: number; agreed_smallest_plan_usd?: number; agreed_largest_plan_usd?: number; agreed_static_site_usd?: number; confirm_replace?: boolean;
     }) => {
       const startedAt = Date.now();
       if ([repo_url, image, source].filter(Boolean).length > 1) {
-        return errorResponse("INVALID_SOURCE", "Pass one of repo_url, image or source \"upload\", not several.", "Choose one deploy source.");
+        return errorResponse("INVALID_SOURCE", localSource ? "Pass only one of repo_url, image or source." : "Pass repo_url or image, not both.", "Choose one deploy source.");
       }
       const volume: Record<string, unknown> = {};
       if (volume_size != null) volume.volume_size_gb = volume_size;
       if (volume_path) volume.volume_path = volume_path;
-      const consent: Consent = {
-        confirm, confirmReplace: confirm_replace, agreedLargestUsd: agreed_monthly_max_usd, agreedSmallestUsd: agreed_smallest_plan_usd,
+      const consent: DeployConsent = {
+        startedAt, confirm_upload, confirm_private_copy,
+        confirm, confirmReplace: confirm_replace, agreedMonthlyUsd: agreed_monthly_max_usd, agreedSmallestUsd: agreed_smallest_plan_usd, agreedLargestPlanUsd: agreed_largest_plan_usd,
+        agreedStaticSiteUsd: agreed_static_site_usd,
         image: Boolean(image), volumeGb: volume_size, answerMs: 0,
       };
+      const hardAt = () => startedAt + consent.answerMs + PRIVATE_COPY_LIMITS.hardDeadlineMs;
+      const fromFolder = (local: LocalSource, path: string, appName: string, why: string) => withRequestDeadline(hardAt, () => deployFolder(local, path, {
+        appName, volume, why,
+        get startedAt() { return startedAt + consent.answerMs; },
+        consent: scope => deployConsent(server, appName, consent, scope),
+        price: () => consent.price,
+      }, uploadState));
       let repoUrl = repo_url;
       let folder: { folder: string; explicit: boolean } | undefined;
       if (!repoUrl && !image) {
@@ -479,16 +499,7 @@ export function registerDeployTool(server: McpServer, localSource?: LocalSource)
             return Promise.resolve(errorResponse("PROJECT_PATH_REQUIRED", `${why ? `${why} to upload it I need` : "Uploading needs"} the folder's exact location.`, NEEDS_PATH));
           }
           const appName = app_name || defaultAppName(folderName(local.folder));
-          // mcp#111: a folder deploy can replace a live app too. The gate runs
-          // inside deployFolder once the folder is read, before any request.
-          return deployFolder(localSource, local.folder, {
-            appName,
-            volume,
-            why,
-            get startedAt() { return startedAt + consent.answerMs; },
-            consent: () => deployConsent(server, appName, consent, true),
-            price: () => consent.price,
-          }, uploadState);
+          return fromFolder(localSource, local.folder, appName, why);
         };
         if (source === "upload") return upload("");
         if (!local.repoUrl) return upload("This project has no GitHub repository, so");
@@ -506,32 +517,21 @@ export function registerDeployTool(server: McpServer, localSource?: LocalSource)
       }
       Object.assign(request, volume);
 
-      // mcp#111: a live app name is replaced, not duplicated; a new app is paid.
       const appName = request.app_name as string;
-      const gate = await deployConsent(server, appName, consent);
-      if (gate) return gate;
+      // An inferred origin and its local fallback share the same clock.
+      const check = () => deployConsent(server, appName, consent, folder ? "origin" : undefined);
+      const gate = await (folder ? withRequestDeadline(hardAt, check) : check());
+      if ("content" in gate) return gate;
 
       try {
-        return await deployAccepted(await createDeployment(request), consent.price);
+        const send = async () => deployAccepted(await createDeployment(request), consent.price);
+        return await (folder ? withRequestDeadline(hardAt, send) : send());
       } catch (err) {
         if (err instanceof VarityPublicApiError && err.code === "source_repository_unreadable") {
           // The repo came from this folder's origin: deploy the folder itself, privately.
           if (localSource && folder?.explicit) {
             const fallbackName = app_name || defaultAppName(repoUrl!);
-            return deployFolder(
-              localSource,
-              folder.folder,
-              {
-                appName: fallbackName,
-                volume,
-                why: "Varity cannot read this project's GitHub repository (it is private), so",
-                get startedAt() { return startedAt + consent.answerMs; },
-                // The price was agreed to above; only the app's live state is read again.
-                consent: () => deployConsent(server, fallbackName, consent, true),
-                price: () => consent.price,
-              },
-              uploadState
-            );
+            return fromFolder(localSource, folder.folder, fallbackName, "Varity cannot read this project's GitHub repository (it is private), so");
           }
           return errorResponse(err.code, ...unreadableRepository(Boolean(localSource), uploadState));
         }

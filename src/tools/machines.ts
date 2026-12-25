@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { askBeforePaying, ASKS_FIRST, confirmInput, noPrice } from "../utils/ask-user.js";
@@ -44,6 +45,20 @@ const DELETE_POLL_INTERVAL_MS = 10_000;
 /** A list of every machine ever made outgrew what an assistant can read (VM-LIST: 306 machines, 615 KB). */
 const MACHINES_LIST_DEFAULT = 20;
 const MACHINES_LIST_MAX = 100;
+// Keep normal records intact. Never cut an identifier or SSH command mid-string.
+function boundedMachine(machine: Record<string, unknown>): Record<string, unknown> {
+  const fits = (value: unknown) => Buffer.byteLength(JSON.stringify(value)) <= 4096;
+  if (fits(machine)) return machine;
+  const lifecycle = machine.lifecycle as { operation?: unknown; status?: unknown } | undefined;
+  const compact: Record<string, unknown> = { truncated: true };
+  if (lifecycle?.operation === "delete_deployment") compact.lifecycle = { operation: lifecycle.operation };
+  const billing = { state: billingStateOf(machine) };
+  if (fits({ ...compact, billing })) compact.billing = billing;
+  for (const key of ["machine_id", "name", "lifecycle", "access", "hardware", "billing"]) {
+    if (key in machine && fits({ ...compact, [key]: machine[key] })) compact[key] = machine[key];
+  }
+  return compact;
+}
 const billingStateOf = (machine: Record<string, unknown>) =>
   (machine.billing as { state?: unknown } | null | undefined)?.state;
 /**
@@ -84,6 +99,7 @@ export interface MachineCreateInput {
   gpu?: boolean;
   confirm?: boolean;
   agreed_hourly_usd?: number;
+  agreed_hold_usd?: number;
 }
 
 interface MachineQuote {
@@ -110,19 +126,28 @@ function machineQuestion(input: MachineCreateInput, quote: MachineQuote, hourly:
     `it covers about the first ${hours} hour${hours === 1 ? "" : "s"} and is not returned if you delete the machine sooner. ` +
     "Billing starts when the machine is ready to log in to and runs until you delete it with varity_machines_delete. " +
     "A machine that is shut down or restarted still costs the same. " +
-    "While it runs, Varity also holds the next hours from the balance; what was not used is released when billing next settles, usually within 20 minutes after the delete. " +
+    "While it runs, Varity also holds the next hours from the balance; what was not used is released when billing next settles, usually within 30 minutes after the delete. " +
     "If the balance cannot cover the next hours, Varity deletes the machine. If the machine never starts, nothing is charged and the hold is released."
   );
 }
 
-/** The tool's consent step: null when the user agreed to this quote, else the response to return. */
-async function agreeToQuote(server: McpServer, input: MachineCreateInput, quote: MachineQuote) {
+/** The tool's consent step, with the key that makes one agreement one machine: null when the user agreed to this quote, else the response to return. */
+async function agreeToQuote(server: McpServer, input: MachineCreateInput, quote: MachineQuote, key: { argument: "idempotency_key"; value: string; given: boolean }) {
   const { hourly_usd: hourly, authorization_usd: held } = quote;
-  if (!hourly || !held) return noPrice("machine", "varity_machines_create");
+  const storage = quote.additional_storage_gb;
+  if (typeof hourly !== "number" || !Number.isFinite(hourly) || hourly <= 0 ||
+      typeof held !== "number" || !Number.isFinite(held) || held <= 0 ||
+      (storage !== undefined && (!Number.isSafeInteger(storage) || storage < 0))) {
+    return noPrice("machine", "varity_machines_create");
+  }
   return askBeforePaying(server, {
     tool: "varity_machines_create", question: machineQuestion(input, quote, hourly, held), yes: "Yes, create it and start billing",
-    confirm: input.confirm, prices: [{ amount: hourly, agreed: input.agreed_hourly_usd, argument: "agreed_hourly_usd" }],
-    data: { name: input.name, quote: shownQuote(quote) },
+    confirm: input.confirm,
+    prices: [
+      { amount: hourly, agreed: input.agreed_hourly_usd, argument: "agreed_hourly_usd" },
+      { amount: held, agreed: input.agreed_hold_usd, argument: "agreed_hold_usd" },
+    ],
+    key, data: { name: input.name, quote: shownQuote(quote) },
   });
 }
 
@@ -234,7 +259,8 @@ export function registerMachinesTools(server: McpServer): void {
         "that varity_machines_create accepts: CPU profiles by default, GPU VM profiles (with GPU model, " +
         "VRAM, hourly price and default_os_image) when gpu is true. " +
         "By default machines with stopped billing are hidden. Set include_stopped to list machines " +
-        "whose billing has stopped too, at most limit of them.",
+        "whose billing has stopped too, at most limit of them. Records over 4 KiB are marked truncated; " +
+        "profile catalogs over 64 KiB are omitted with profiles_truncated.",
       inputSchema: {
         include_profiles: z.boolean().optional().describe("Also return the machine profile catalog."),
         gpu: z.boolean().optional().describe("With include_profiles, return GPU VM profiles instead of CPU ones."),
@@ -258,7 +284,7 @@ export function registerMachinesTools(server: McpServer): void {
         const wanted = (include_stopped ? all : all.filter((m) => billingStateOf(m) !== "stopped")).sort(
           (a, b) => stoppedLast(a) - stoppedLast(b)
         );
-        const listed = wanted.slice(0, limit ?? MACHINES_LIST_DEFAULT);
+        const listed = wanted.slice(0, limit ?? MACHINES_LIST_DEFAULT).map(boundedMachine);
         const notListed = all.length - listed.length;
         const partial = machines.inventory_status === "partial" ? " Inventory partial; some machines could not be read." : "";
         const summary = include_stopped
@@ -267,8 +293,13 @@ export function registerMachinesTools(server: McpServer): void {
           : `${listed.length} machine(s) listed.` +
             (wanted.length > listed.length ? ` ${wanted.length - listed.length} more are not listed; raise limit to see them.` : "") +
             (all.length > wanted.length ? ` ${all.length - wanted.length} more with billing stopped are not listed; set include_stopped to list them.` : "");
-        const shared = { ...machines, total_count: all.length, not_listed_count: notListed, ...(profiles ? { profiles } : {}) };
-        // F4: the text carries one short line per machine; full records go in structured data only.
+        const shared = {
+          inventory_status: typeof machines.inventory_status === "string" ? machines.inventory_status.slice(0, 64) : undefined,
+          dropped_count: typeof machines.dropped_count === "number" ? machines.dropped_count : undefined,
+          total_count: all.length, not_listed_count: notListed,
+          ...(profiles && Buffer.byteLength(JSON.stringify(profiles)) > 64 * 1024 ? { profiles_truncated: true } : profiles ? { profiles } : {}),
+        };
+        // F4: one short line per machine; only structured data carries records.
         return successResponse(
           { ...shared, machines: listed.map(machineLine) },
           summary + partial,
@@ -306,12 +337,17 @@ export function registerMachinesTools(server: McpServer): void {
           .number()
           .positive()
           .optional()
-          .describe("The hourly price in USD the user agreed to, as this tool stated it. With confirm: true, a higher quote now is asked about again."),
+          .describe("The hourly price in USD the user agreed to, copied from this tool's confirmation_required answer. confirm: true needs it, and it must be the exact price now: any other price is asked about again."),
+        agreed_hold_usd: z
+          .number()
+          .positive()
+          .optional()
+          .describe("The amount held at the start in USD, which is the minimum charge, that the user agreed to, copied from the same answer. confirm: true needs it, and it must be the exact amount now."),
         idempotency_key: z
           .string()
           .regex(/^[A-Za-z0-9._:-]{8,128}$/)
           .optional()
-          .describe("Reuse the same key to retry a create without creating a second machine."),
+          .describe("The key from this tool's confirmation_required answer. confirm: true needs it: one agreement creates one machine, and a repeat with the same key creates no second one."),
       },
     },
     async (input) => {
@@ -322,9 +358,17 @@ export function registerMachinesTools(server: McpServer): void {
           "Omit additional_storage_gb for a GPU machine; its profile already includes its disk."
         );
       }
+      const key = input.idempotency_key ?? `mcp-machine-create:${randomUUID()}`;
       try {
-        return await quoteAndCreateMachine(input, (quote) => agreeToQuote(server, input, quote));
+        return await quoteAndCreateMachine({ ...input, idempotency_key: key }, (quote) => agreeToQuote(server, input, quote, { argument: "idempotency_key", value: key, given: input.idempotency_key !== undefined }));
       } catch (err) {
+        // A repeat brings a new quote, so the platform sees the used key with another request.
+        if (err instanceof VarityPublicApiError && err.code === "idempotency_conflict") {
+          return errorResponse(
+            "MACHINE_ALREADY_REQUESTED", "A machine was already requested with this idempotency_key, so no second one was created or charged.",
+            "Look at it with varity_machines_list. For another machine, call varity_machines_create again without confirm and idempotency_key: the user is then asked again."
+          );
+        }
         return apiError(err, "MACHINE_CREATE_FAILED", "Could not create the machine.");
       }
     }

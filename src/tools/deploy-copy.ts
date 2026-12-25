@@ -48,8 +48,8 @@ export const NEEDS_PATH =
   "Pass path as the absolute path of the project folder (the server's working directory is rarely the project), then deploy again.";
 
 /** What happens to a folder (PLAN-R1 M5), as a clause and as a sentence; true only behind the release gate in ARCHITECTURE.md ## Verification. */
-export const FOLDER_RULE = "a folder without a readable GitHub repository is saved as a private copy Varity keeps (deleted with the deployment) and built.";
-export const FOLDER_RULE_SENTENCE = "A folder without a readable GitHub repository is saved as a private copy Varity keeps (deleted with the deployment) and built.";
+export const FOLDER_RULE = "a folder without a readable GitHub repository can use a private copy if available. Ask before sending code. Varity keeps that copy until deployment deletion.";
+export const FOLDER_RULE_SENTENCE = FOLDER_RULE[0]!.toUpperCase() + FOLDER_RULE.slice(1);
 
 export const PATH_DESCRIPTION =
   "Absolute path to the project directory (e.g. '/home/user/my-app'). " +
@@ -58,14 +58,14 @@ export const PATH_DESCRIPTION =
   "If omitted, the MCP server's working directory is used (which is rarely the correct project root).";
 
 export const SOURCE_DESCRIPTION =
-  "Set to \"upload\" to try sending the project folder at path straight to Varity. " +
-  "Tried automatically when the folder has no Git origin remote or its repository is private. " +
-  "If Varity cannot take the folder yet, nothing is sent or charged and the answer says so.";
+  "Optional compatibility selector for local files instead of Git origin. Omit by default. " +
+  "Direct upload is not guaranteed; Varity may save a private copy instead. Ask before sending code.";
 
 /** The tool description; `local` adds the folder rules (stdio only). */
 export function deployDescription(local: boolean): string {
   return (
-    "Submit a Git repository, a local project folder, or a prebuilt container image to Varity's deployment owner. " +
+    (local ? "Deploy a public GitHub repository, a local project folder or a prebuilt container image. "
+      : "Deploy a public GitHub repository or a prebuilt container image. ") +
     (local ? `${FOLDER_RULE_SENTENCE} If it answers UPLOAD_UNAVAILABLE, ${NO_FOLDER_YET} ` : "") +
     "The control plane detects the framework, selects hosting, builds, and manages lifecycle state. " +
     "Use this when a developer wants to deploy, publish, ship, or make their app live. " +
@@ -74,8 +74,9 @@ export function deployDescription(local: boolean): string {
     "varity_deploy again with the same app_name: the same owner and workload shape updates that app in place at " +
     "the latest commit (varity_redeploy does not pick up new commits). " +
     `${ASKS_FIRST} ` +
-    "When that app name is already live, the tool asks first: it sends nothing until the user agrees and you call it again with confirm_replace: true. " +
-    (local ? "For a folder, call varity_deploy again with the same path and app_name: it sends the folder again and updates that app in place, with the same confirm_replace consent for a live app. " : "") +
+    "When that app name is already live, the tool asks in the same way before it replaces the app, and sends nothing until the user agrees; " +
+    "a client without its own dialog then calls again with confirm_replace: true and the agreed prices that answer gives. " +
+    (local ? "For a private copy, retry with the same path and app_name to request an update. " : "") +
     "To stop a deployment and its billing, use varity_delete_deployment."
   );
 }

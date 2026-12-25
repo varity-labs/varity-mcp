@@ -19,7 +19,7 @@ process.env.VARITY_DEPLOY_KEY = "deploy-key";
 const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
 const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
 const { createVarityServer } = await import("../dist/server.js");
-const { DEPLOY_PRICE, PRICE_READ } = await import("./fixtures/priced-deploy.mjs");
+const { DEPLOY_PRICE, PRICE_READ, runningApp, withAgreement } = await import("./fixtures/priced-deploy.mjs");
 
 const RUN_ID = "19c9f0b2-5ffa-4391-a096-dd964787f929";
 const TEMPLATE = { id: "demo", name: "Demo", private: false, required_env: [], requiredEnv: [], pricing: { monthlyUsd: 14 }, certification: { state: "certified" } };
@@ -68,7 +68,7 @@ async function callTool(routes, name, args) {
   const client = new Client({ name: "idempotency-test", version: "1" });
   await client.connect(clientSide);
   try {
-    const result = await client.callTool({ name, arguments: ["varity_deploy", "varity_deploy_template", "varity_deploy_agent"].includes(name) ? { confirm: true, ...args } : args });
+    const result = await client.callTool({ name, arguments: withAgreement(name, args) });
     return { out: JSON.parse(result.content[0].text), calls: stub.calls, spawned: existsSync(trap.marker) };
   } finally {
     await client.close();
@@ -108,6 +108,7 @@ for (const tool of ["varity_deploy_template", "varity_deploy_agent"]) {
       "GET /api/templates/demo": [[200, { template: TEMPLATE }]],
       "POST /api/templates/demo/deploy": [UNCONFIRMED, ACCEPTED],
       [RUN_ROUTE]: [[200, { public_status: "deploying", outcome: null }]],
+      "GET /api/deployments/my-demo": [[404, { code: "deployment_not_found", message: "Deployment not found." }]],
     }, tool, arg);
     assert.equal(spawned, false);
     const sent = posts(calls, "POST /api/templates/demo/deploy");
@@ -125,7 +126,8 @@ test("a second 504 is not resent again", async () => {
   const { out, calls } = await callTool({
     "GET /api/templates/demo": [[200, { template: TEMPLATE }]],
     "POST /api/templates/demo/deploy": [UNCONFIRMED],
-  }, "varity_deploy_template", { template: "demo" });
+    "GET /api/deployments/my-demo": [[404, { code: "deployment_not_found" }]],
+  }, "varity_deploy_template", { template: "demo", name: "my-demo" });
   assert.equal(posts(calls, "POST /api/templates/demo/deploy").length, 2);
   assert.equal(out.success, false);
   assert.equal(out.error.code, "deploy_acceptance_unconfirmed");
@@ -136,9 +138,10 @@ test("each call gets its own key, never one derived from the request", async () 
     "GET /api/templates/demo": [[200, { template: TEMPLATE }]],
     "POST /api/templates/demo/deploy": [ACCEPTED],
     [RUN_ROUTE]: [[200, { public_status: "deploying" }]],
+    "GET /api/deployments/my-demo": [[404, { code: "deployment_not_found" }]],
   };
-  const first = await callTool(routes, "varity_deploy_template", { template: "demo" });
-  const second = await callTool(routes, "varity_deploy_template", { template: "demo" });
+  const first = await callTool(routes, "varity_deploy_template", { template: "demo", name: "my-demo" });
+  const second = await callTool(routes, "varity_deploy_template", { template: "demo", name: "my-demo" });
   const key = (run) => posts(run.calls, "POST /api/templates/demo/deploy")[0].init.headers["Idempotency-Key"];
   assert.notEqual(key(first), key(second));
 });
@@ -172,6 +175,7 @@ test("varity_deploy: an Idempotency-Key and one resend with the same key after 5
 
 test("varity_redeploy: an Idempotency-Key and one resend with the same key after 504", async () => {
   const { out, calls } = await callTool({
+    "GET /api/deployments/my-api": [runningApp("dynamic")],
     "POST /api/deployments/my-api/redeploy": [UNCONFIRMED, ACCEPTED],
     [RUN_ROUTE]: [[200, { public_status: "deploying" }]],
   }, "varity_redeploy", { name: "my-api" });

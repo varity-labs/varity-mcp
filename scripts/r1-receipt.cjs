@@ -20,9 +20,10 @@ const UNREDACTED = [
 /**
  * Why `<root>/acceptance/r1-live.json` does not prove the live acceptance of this package
  * (`pkg` is its package.json), or null when it does. The receipt binds the package version
- * and the redacted transcript under acceptance/ by its sha256.
+ * and the redacted transcript under acceptance/ by its sha256. The publish guard also passes
+ * `packedSha256`, which packs this build: the receipt must name that exact tarball.
  */
-function receiptProblem(root, pkg) {
+function receiptProblem(root, pkg, packedSha256) {
   const file = path.join(root, "acceptance", "r1-live.json");
   if (!fs.existsSync(file)) return "acceptance/r1-live.json does not exist";
   let receipt;
@@ -36,7 +37,14 @@ function receiptProblem(root, pkg) {
   if (typeof receipt.observed_at !== "string" || Number.isNaN(Date.parse(receipt.observed_at))) return "observed_at is not an ISO 8601 time";
   if (receipt.result !== "passed") return 'result is not "passed"';
   if (receipt.package_version !== pkg?.version) return `package_version must be "${pkg?.version}" (package.json version)`;
-  return evidenceProblem(root, receipt.evidence);
+  const evidence = evidenceProblem(root, receipt.evidence);
+  if (evidence) return evidence;
+  if (!/^[0-9a-f]{64}$/i.test(receipt.tarball_sha256 ?? "")) return "tarball_sha256 (of the tested tarball) is missing";
+  const packed = packedSha256?.();
+  if (packed && packed !== receipt.tarball_sha256.toLowerCase()) {
+    return `tarball_sha256 names another build: the live acceptance tested ${receipt.tarball_sha256}, this one packs as ${packed} (pack with the same Node and npm versions as that test)`;
+  }
+  return null;
 }
 
 /** The evidence must be a file under acceptance/ whose sha256 matches the receipt. */

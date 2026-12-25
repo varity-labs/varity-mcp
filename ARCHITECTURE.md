@@ -92,7 +92,7 @@ The registry is `src/toolsets/local.ts` (stdio, 30 tools) and `src/toolsets/remo
 | Deploy a folder by upload (stdio) | `varity_deploy` | `src/tools/pack.ts`, `src/utils/source-archive.ts` | `POST /api/deployments/sources`, `PUT <upload_url>` | Explicit `path` only; secret paths stay local; the key goes only to a `/api/` upload URL |
 | Deploy a folder as a private copy (stdio) | `varity_deploy` | `src/tools/deploy-private-copy.ts` | `/api/github/hosted-repositories`, `/api/github/changes`, `/v1/deployment-approvals` | Caps and deadlines are checked before any call; a same-name live app needs replace consent |
 | Status, logs, card | `varity_deploy_status`, `varity_deploy_logs`, `varity_show_deployment` (hosted) | `src/tools/deploy-status.ts`, `deploy-logs.ts`, `show-deployment.ts` | `GET /api/deployments/:id`, `/:id/logs`, `/runs/:id`, `/runs/:id/logs` | A later terminal run ends Deploying. First failure is Failed. A failed update with `active_release_id` retains the previous release and its own evidence. Unknown values stay `null` or `"unavailable"`. |
-| Delete and redeploy | `varity_delete_deployment`, `varity_redeploy` | `src/tools/delete-deployment.ts`, `redeploy.ts` | `DELETE /api/deployments/:id`, `POST .../redeploy` | Queue private copy deletion first without blocking delete. Refuse replacement, restart and settings changes before submission on `own_volume: true` |
+| Delete and redeploy | `varity_delete_deployment`, `varity_redeploy` | `src/tools/delete-deployment.ts`, `redeploy.ts` | `DELETE /api/deployments/:id`, `POST .../redeploy` | Queue private copy deletion first without blocking delete; report missing or unread copies in `source_copy`. Refuse replacement, restart and settings changes before submission on `own_volume: true` |
 | CPU and GPU VMs | `varity_machines_*` | `src/tools/machines.ts` | `POST /api/pricing/machine-quote`, `/api/machines` | Track the accepted `operation_id` and wait for billing to stop. Access remains unverified without termination proof |
 | Templates | `varity_list_templates`, `varity_template_info`, `varity_deploy_template` (+ 3 `*_agent` aliases) | `src/tools/agent.ts`, `env-file.ts` | `/api/templates`, `/api/templates/:id/deploy` | Private templates are refused; required env comes from the project's `.env` |
 | App settings and domains (stdio) | `varity_set_env`, `varity_domain_*` | `src/tools/set-env.ts`, `domain.ts`, `src/utils/redact.ts` | `PATCH /api/deployments/:id/env`, `/api/deployments/:id/domain` | Values never pass through chat or output (`withoutValues`) |
@@ -206,50 +206,55 @@ or release state.
   call, never derived from the request. A 504 `deploy_acceptance_unconfirmed`
   is resent exactly once with the same key; any other failure, or a second
   504, is returned unchanged.
-- No tool creates something paid without consent. `askBeforePaying`
-  (`src/utils/ask-user.ts`) is the one gate of `varity_deploy`,
-  `varity_deploy_template`, `varity_deploy_agent` and
-  `varity_machines_create`, before the first create or upload request. A client
-  that supports form elicitation always asks the user the served price, when
-  billing starts and what is held, also when the call carries `confirm: true`.
-  The user has 240 s, which the deadlines of a folder deploy do not count. A
-  tool call that the client ends (cancel or timeout) withdraws the question,
-  and `sendRequest` refuses every paid request of an ended call (`paid`: the
-  creates, the in-place update and `varity_set_env`), so a late yes sends
-  nothing; a request that was already sent is not recalled. While the question
-  is open and while a folder is sent, `withProgress` (`src/utils/progress.ts`)
-  sends MCP progress every 10 s to a client that gave a progress token, so its
-  time limit can be extended. A question that is
-  cancelled, fails or runs out of time sends nothing and
-  answers `QUESTION_NOT_ANSWERED` (also from `varity_set_env`), which names a
-  normal session or the dashboard as the way on. Any other client gets
-  `confirmation_required` with that text and sends nothing until
-  `confirm: true`, which only replaces the question there. A call may carry the
-  agreed price (`agreed_monthly_max_usd`, `agreed_hourly_usd`, and for
-  `varity_deploy` the smallest plan's `agreed_smallest_plan_usd`): a higher
-  price now is asked about again. Without a served price nothing is sent.
+- `askBeforePaying` (`src/utils/ask-user.ts`) gates paid actions in `varity_deploy`,
+  `varity_deploy_template`, `varity_deploy_agent`, `varity_machines_create` and
+  restarts before create or upload. Form clients ask even with `confirm: true`.
+  After yes, reread app and price; ask again on change. Exclude only dialog wait.
+  Folder requests share 230 s, including pricing and retries; start repository
+  saves before 170 s and deploy by 200 s. Cancellation withdraws the question; `sendRequest`
+  blocks late paid requests (`paid`) but cannot recall sent ones. `withProgress`
+  reports every 10 s with a progress token. No answer sends nothing
+  (`QUESTION_NOT_ANSWERED`). Other clients get `confirmation_required` until
+  `confirm: true` includes exact current prices (`agreed_*_usd`) and the returned
+  machine `idempotency_key` or generated template `name`. One agreement creates
+  one resource. No served price means no send. Tools instruct assistants to ask
+  the person; the server cannot verify who answered.
 - The price comes from the API each time. A new app reads `GET /api/pricing`
   (`src/tools/deploy-price.ts`: smallest and largest plan with the asked
-  storage, and the account's static-site price for code; `deployConsent` runs
-  it where the replacement gate below runs, once per call, and the accepted
-  answer returns it as `price`). `confirm_replace: true` agrees to replace a
-  live app and to nothing else. A template uses its catalog
-  `pricing.monthlyUsd`; one question covers the price and the names of the
-  settings read from `.env`. A machine uses its own quote: `authorization_usd`
-  is both the hold and the minimum charge once the machine has started, and
-  only a delete ends billing. The hold text for a live app comes from its
-  served `billing`; `varity_set_env` and `varity_redeploy` use the same text
-  (`restartHold`).
-- `varity_deploy` refuses to replace a live app name without consent: the
-  `replaceConsent` gate (after the local caps, before the first request, on the
-  repo/image path and every folder path) returns `confirmation_required` and
-  sends nothing until the same call passes `confirm_replace: true`; a folder
-  says its upload has not started. The gate reads the app under the gateway's
+  storage, for code also the account's static-site price; the largest then
+  includes added database storage); acceptance returns `price`.
+  `confirm_replace: true` needs `agreed_monthly_max_usd` (0 when free)
+  and any higher ceiling (`agreed_largest_plan_usd`). Code replacing a
+  static site uses its ranked rate and a separate server ceiling, not
+  the next site's price. An unserved price answers `PRICE_UNAVAILABLE`. An app that never
+  went live (`durable_only`) is asked about as a new app after a failed first
+  deploy; during one the answer is `DEPLOY_IN_PROGRESS`. A template uses its
+  catalog `pricing.monthlyUsd`, and one question covers it and the `.env` names.
+  Without a dialog both local tools require exact `agreed_env_keys` for
+  creates and replacements with settings.
+  A machine's `authorization_usd` is its hold and minimum charge after
+  start. Only deletion ends billing. The
+  gateway locks an app's price again at each start, so `varity_set_env` and
+  `varity_redeploy` read the app first (`restartTerms`): when the app, its price
+  or its billing state is not read, nothing is sent (`APP_NOT_READ`), and a new
+  price or stopped billing requires consent. No route serves the paid-app
+  deletion minimum, so omit its amount.
+- The question says what visitors notice (`visitors`, from the served
+  `resource_profile.attached_resources`): the old copy stays in place, but with an
+  attached database it stops for a short time, as any app may after a settings
+  change. An app with its own volume takes no new
+  version and is refused unasked (`OWN_VOLUME_UNSUPPORTED` for `own_volume`,
+  `APP_HAS_OWN_VOLUME` for positive profile storage). The platform refuses a
+  version that leaves out the stored data (409 `persistent_data_would_be_lost`),
+  not one without Redis. `varity_set_env` always asks,
+  `varity_redeploy` when the app stops or its price changes.
+- No deploy or template replaces a live app name without consent: the
+  `replaceQuestion` (after the local caps, before the first request) goes
+  through `askBeforePaying`. It reads the app under the gateway's
   own name; only a served 404 `deployment_not_found` is a first deploy that
-  creates. Any other 404, network, 500/502/504, or unreadable answer fails closed
-  with nothing deployed or charged; a 429/503 keeps its code and served wait.
-  `deployment_not_found` is served-only — a bare `not_found` is never treated
-  as "no app". `test/deploy-replace-consent.mjs` holds the binding table.
+  creates, never a bare `not_found`. Any other unread answer deploys and charges
+  nothing; a 429/503 keeps its code and wait. Binding table:
+  `test/deploy-replace-consent.mjs`.
 - Deployment-family success means command acceptance. Tools project only a
   valid durable run reference and an explicitly reported public URL; they never
   manufacture deployment IDs, terminal status, or liveness.
@@ -298,7 +303,7 @@ audits. The runtime test verifies the MCP
 initialize response reports the exact package version and that retired network
 transport arguments fail closed.
 
-Release gate for the private copy (R1): A version whose tool text, instructions or README promises the private copy is published only after the gateway's hosted-repository route serves deploy keys in production (`VARITY_HOSTED_REPOS_DEPLOY_KEYS_ENABLED=true`) and its live acceptance has passed: deploy a small folder with a real deploy key, a cross-owner request answers 403, then delete the deployment and observe the copy deleted. Until then `deployPrivateCopy` answers null and the folder deploy answers `UPLOAD_UNAVAILABLE`, which contradicts the promise. The gate is executable: `scripts/prepublish-guard.cjs` (run by `prepublishOnly`) refuses to publish when the package promises the private copy (a non-empty `FOLDER_RULE` in `dist/tools/deploy-copy.js`, stdio `SERVER_RULES` that say "private copy", or the README outside the delete tool's cleanup sentence; read statically, failing closed when the deploy copy module is missing or unreadable, or its `FOLDER_RULE` export cannot be found; a version without the promise declares `export const FOLDER_RULE = "";`) unless the committed receipt `acceptance/r1-live.json` exists with `gateway_version`, `flag` `{"name":"VARITY_HOSTED_REPOS_DEPLOY_KEYS_ENABLED","value":true}`, `observed_at` (ISO 8601) and `result` `"passed"`, written by whoever ran that live acceptance (`test/prepublish-guard.mjs`). The receipt also binds `package_version` (equal to `package.json` `version`) and `evidence` `{path, sha256}` of a redacted acceptance transcript under `acceptance/`, which is not in the package `files`. This repository is public, so the guard refuses evidence that holds a deploy key, owner id, email, bearer token or GitHub token. Turning uploads on requires a plugin re-review and release (varity-plugin#5) of the S5 copy.
+Release gate for the private copy (R1): A version whose tool text, instructions or README promises the private copy is published only after the gateway's hosted-repository route serves deploy keys in production (`VARITY_HOSTED_REPOS_DEPLOY_KEYS_ENABLED=true`) and its live acceptance has passed: deploy a small folder with a real deploy key, a cross-owner request answers 403, then delete the deployment and observe the copy deleted. `scripts/prepublish-guard.cjs` (run by `prepublishOnly`) refuses to publish a package that promises the private copy (a non-empty `FOLDER_RULE` in `dist/tools/deploy-copy.js`, stdio `SERVER_RULES`, or the README outside the delete tool's cleanup sentence; it fails closed when it cannot read them) unless the committed receipt `acceptance/r1-live.json` is valid (`scripts/r1-receipt.cjs`, `test/prepublish-guard.mjs`): `gateway_version`, `flag`, `observed_at`, `result` `"passed"`, `package_version` (equal to `package.json` `version`), `tarball_sha256` (the guard packs the build it is about to publish and refuses another sha256, so the live test, the receipt and the publish need the same Node and npm versions) and `evidence` `{path, sha256}` of a redacted acceptance transcript under `acceptance/`, which is not in the package `files`. This repository is public, so the guard refuses evidence that holds a deploy key, owner id, email, bearer token or GitHub token. Turning uploads on requires a plugin re-review and release (varity-plugin#5) of the S5 copy.
 
 Publication is a hand publish by the release owner; no workflow publishes the
 package, so a tag push publishes nothing. From a fresh clone checked out at the

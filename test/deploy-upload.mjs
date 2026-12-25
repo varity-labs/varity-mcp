@@ -23,7 +23,7 @@ process.env.VARITY_DEPLOY_KEY = "deploy-key";
 const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
 const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
 const { createVarityServer } = await import("../dist/server.js");
-const { DEPLOY_PRICE, PRICE_READ, withoutPriceReads } = await import("./fixtures/priced-deploy.mjs");
+const { AGREED, PRICE_AGREED, DEPLOY_PRICE, LIVE_BILLING, PRICE_READ, withoutPriceReads } = await import("./fixtures/priced-deploy.mjs");
 
 const SECRET_VALUE = "sk_live_DO_NOT_LEAK_7f3a";
 const RUN_ID = "19c9f0b2-5ffa-4391-a096-dd964787f929";
@@ -83,7 +83,8 @@ function stubGateway(routes) {
     const queue = routes[route] ?? lookup ?? (route === PRICE_READ ? [DEPLOY_PRICE] : undefined) ?? [[404, { code: "not_found", message: "Not found" }]];
     const index = Math.min(used[route] ?? 0, queue.length - 1);
     used[route] = (used[route] ?? 0) + 1;
-    const [status, payload] = queue[index];
+    const [status, payload, onRequest] = queue[index];
+    onRequest?.();
     return { ok: status >= 200 && status < 300, status, json: async () => payload };
   };
   return { calls, restore: () => { globalThis.fetch = original; } };
@@ -99,7 +100,7 @@ async function callTool(routes, args, toolset, credentialProvider) {
   const client = new Client({ name: "u6-test", version: "1" });
   await client.connect(clientSide);
   try {
-    const result = await client.callTool({ name: "varity_deploy", arguments: { confirm: true, ...args } });
+    const result = await client.callTool({ name: "varity_deploy", arguments: { ...(toolset === "remote" ? PRICE_AGREED : AGREED), ...args } });
     const text = result.content[0].text;
     return { text, out: JSON.parse(text), calls: stub.calls };
   } finally {
@@ -143,6 +144,38 @@ const SOURCES = "POST /api/deployments/sources";
 const PUT = "PUT /api/deployments/sources/src_0123456789abcdef0123456789abcdef";
 const CREATE = "POST /api/deployments";
 
+test("upload: a slow PUT leaves no time to start a deploy after 200 s", async (t) => {
+  const { dir, cleanup } = project();
+  t.after(cleanup);
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const { out, calls } = await callTool({
+    [SOURCES]: [SLOT()], [PUT]: [[...SEALED, () => { now += 201_000; }]], [CREATE]: [ACCEPTED],
+  }, { path: dir });
+  assert.equal(route(calls, CREATE).length, 0);
+  assert.equal(out.error.code, "FOLDER_SAVE_INCOMPLETE");
+});
+
+test("upload: create gets the remaining budget and an accepted run survives an expired read", async (t) => {
+  const { dir, cleanup } = project();
+  t.after(cleanup);
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const timers = t.mock.method(globalThis, "setTimeout");
+  let createTimeout;
+  const { out, calls } = await callTool({
+    [SOURCES]: [SLOT()], [PUT]: [[...SEALED, () => { now += 199_000; }]],
+    [CREATE]: [[...ACCEPTED, () => {
+      createTimeout = timers.mock.calls.at(-1).arguments[1];
+      now += 31_000;
+    }]],
+  }, { path: dir });
+  assert.equal(createTimeout, 31_000);
+  assert.equal(out.data.run_id, RUN_ID);
+  assert.equal(out.data.public_status, null);
+  assert.equal(calls.at(-1).route, CREATE);
+});
+
 test("a folder with no GitHub repo is uploaded privately and deployed, secrets kept local by name only", async () => {
   const { dir, cleanup } = project();
   try {
@@ -183,7 +216,7 @@ test("a folder with no GitHub repo is uploaded privately and deployed, secrets k
 });
 
 const LIVE_APP = [[200, {
-  deployment: { id: "d-1", app_name: "my-site", status: "live", runtime: "static", public_url: "https://my-site.varity.app" },
+  deployment: { id: "d-1", app_name: "my-site", status: "live", runtime: "static", public_url: "https://my-site.varity.app", billing: LIVE_BILLING },
 }]];
 
 test("#111 upload: a live app name asks first and uploads nothing without consent", async () => {
@@ -314,7 +347,7 @@ test("a private repo while the upload route is off still explains, deploys nothi
   }
 });
 
-test("J-14: once an upload worked, an explicit private repo_url offers the folder upload first, publishing last", async () => {
+test("J-14: even after an upload worked, ask before trying the folder, without promising upload", async () => {
   // E3 (journey 2.3.29): the offer reuses what this server's upload route last answered.
   const { dir, cleanup } = project();
   const stub = stubGateway({
@@ -327,9 +360,9 @@ test("J-14: once an upload worked, an explicit private repo_url offers the folde
   await client.connect(clientSide);
   let out;
   try {
-    const first = JSON.parse((await client.callTool({ name: "varity_deploy", arguments: { path: dir, confirm: true } })).content[0].text);
+    const first = JSON.parse((await client.callTool({ name: "varity_deploy", arguments: { path: dir, ...AGREED } })).content[0].text);
     assert.equal(first.success, true);
-    out = JSON.parse((await client.callTool({ name: "varity_deploy", arguments: { repo_url: "https://github.com/acme/secret-app", confirm: true } })).content[0].text);
+    out = JSON.parse((await client.callTool({ name: "varity_deploy", arguments: { repo_url: "https://github.com/acme/secret-app", ...AGREED } })).content[0].text);
   } finally {
     await client.close();
     stub.restore();
@@ -338,11 +371,11 @@ test("J-14: once an upload worked, an explicit private repo_url offers the folde
   assert.equal(out.error.code, "source_repository_unreadable");
   assert.match(out.error.message, /private or does not exist\. Nothing was deployed or charged\./);
   const suggestion = out.error.suggestion;
-  const upload = suggestion.indexOf("I'll upload your project folder to Varity instead; nothing is published to GitHub.");
+  const upload = suggestion.indexOf("Ask first, then try varity_deploy with path set to the project folder");
   const template = suggestion.indexOf("varity_list_templates");
   const publish = suggestion.indexOf("public on GitHub");
   assert.ok(upload >= 0 && upload < template && template < publish, suggestion);
-  assert.match(suggestion, /source "upload"/);
+  assert.doesNotMatch(suggestion, /source "upload"|I'll upload/);
 });
 
 test("the remote toolset keeps the no-folder copy: no upload promise, no path or source input", async () => {
@@ -361,6 +394,8 @@ test("the remote toolset keeps the no-folder copy: no upload promise, no path or
   await client.close();
   assert.equal(tool.inputSchema.properties.path, undefined);
   assert.equal(tool.inputSchema.properties.source, undefined);
+  assert.equal(tool.inputSchema.properties.confirm_upload, undefined);
+  assert.equal(tool.inputSchema.properties.confirm_private_copy, undefined);
 });
 
 test("server refusals are explained plainly and never start a deploy", async () => {
