@@ -165,7 +165,12 @@ async function deployTemplate(
     } catch (error) {
       return catalogError(error, templateId);
     }
-    const requiredEnv = (needed ??= requiredEnvOf(template));
+    const requiredEnv = requiredEnvOf(template);
+    if (needed && (needed.length !== requiredEnv.length || needed.some((key, i) => key !== requiredEnv[i]))) {
+      return errorResponse("TEMPLATE_SETTINGS_CHANGED", "The template's required settings changed. Nothing was sent.",
+        "Review the template's current settings and start a new deployment request.");
+    }
+    needed = [...requiredEnv];
     // Required settings come only from the project's .env on this computer (stdio, P9-ENV).
     const envFromFile = requiredEnv.length > 0 && envSource?.path !== undefined;
     if (template.private || (requiredEnv.length > 0 && !envFromFile)) return secureEnvRequired(template, requiredEnv, Boolean(envSource));
@@ -275,7 +280,7 @@ export function registerTemplateTools(server: McpServer, readEnv?: ProjectEnvRea
   server.registerTool(
     "varity_deploy_template",
     {
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
       title: "Deploy a Varity Template",
       description: (readEnv
         ? "Deploy a public certified Varity template. Call varity_template_info first: if it lists required env vars, ask the user to put them in a .env file in their project folder and pass that folder as path (values never go through chat). Private templates are refused."
@@ -332,7 +337,7 @@ export function registerAgentTools(server: McpServer, readEnv?: ProjectEnvReader
   server.registerTool(
     "varity_deploy_agent",
     {
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
       title: "Deploy an AI Agent Template",
       description:
         "Backward-compatible alias for varity_deploy_template. Deploys only public certified templates with no required environment variables; private or secret-bearing templates are refused. " + ASKS_FIRST,

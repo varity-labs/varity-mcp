@@ -7,7 +7,6 @@ import {
   createDeploymentApproval,
   createHostedRepository,
   deploySourceRevision,
-  getDeployment,
   hostedRouteUnavailable,
   PUBLIC_API_GET_TIMEOUT_MS,
   VarityPublicApiError,
@@ -89,7 +88,7 @@ export interface FolderDeploy {
   /** `Date.now()` when the tool call began, plus the time the user took to answer; every deadline counts from it. */
   startedAt: number;
   /** The price and replacement consent: runs after the folder is read (and packed) and before anything is sent. */
-  consent?: () => Promise<ToolResult | null>;
+  consent: (scope: "upload" | "private_copy") => Promise<ToolResult | { app: PublicDeployment | null; privateOnly: boolean }>;
   /** The price the user agreed to for a new app; undefined when a live app is replaced. */
   price?: () => DeployPrice | undefined;
 }
@@ -334,17 +333,8 @@ export function appLookupRefusal(err: unknown, appName: string): ToolResult {
  * could not be read refuses (R8), because a create would drop a live app's
  * settings.
  */
-async function deployTarget(deploy: FolderDeploy): Promise<Target | ToolResult> {
-  const name = locatorName(deploy.appName);
-  // The create refuses such a name itself (400); there is nothing to look up.
-  if (name.length < 3) return { kind: "create" };
-  let app: PublicDeployment;
-  try {
-    app = await getDeployment(name, timeoutBefore(deploy.startedAt + PRIVATE_COPY_LIMITS.hardDeadlineMs));
-  } catch (err) {
-    if (err instanceof VarityPublicApiError && err.status === 404 && err.code === "deployment_not_found") return { kind: "create" };
-    return appLookupRefusal(err, deploy.appName);
-  }
+function deployTarget(deploy: FolderDeploy, app: PublicDeployment | null): Target | ToolResult {
+  if (!app) return { kind: "create" };
   if (app.deleted_at || app.status === "deleting" || app.status === "deleted") {
     return errorResponse(
       "APP_BEING_DELETED",
@@ -516,18 +506,17 @@ export async function deployPrivateCopy(collected: CollectedFolder, deploy: Fold
     return tooLarge("This folder needs more saves than one folder deploy allows.");
   }
 
-  // mcp#111: the caps above are local. Ask before the first request, then look
-  // the app up (deployTarget refuses everything but a served not-found).
-  const consent = deploy.consent ? await deploy.consent() : null;
-  if (consent) return consent;
-  return withProgress("Saving your folder and starting the deploy.", () => saveAndDeploy(collected, commits, deploy));
+  // Use the very app read for the retention question, including its post-dialog reread.
+  const consent = await deploy.consent("private_copy");
+  if ("content" in consent) return consent;
+  const target = deployTarget(deploy, consent.app);
+  if (!("kind" in target)) return target;
+  return withProgress("Saving your folder and starting the deploy.", () => saveAndDeploy(collected, commits, deploy, target));
 }
 
 /** The requests of a private-copy deploy, after its caps and its consent: save the folder, then update or create the app. */
-async function saveAndDeploy(collected: CollectedFolder, commits: HostedChangeFile[][], deploy: FolderDeploy): Promise<ToolResult | null> {
+async function saveAndDeploy(collected: CollectedFolder, commits: HostedChangeFile[][], deploy: FolderDeploy, target: Target): Promise<ToolResult | null> {
   const limits = PRIVATE_COPY_LIMITS;
-  const target = await deployTarget(deploy);
-  if (!("kind" in target)) return target;
 
   const created = await withPacing(() => createHostedRepository(deploy.appName), deploy.startedAt);
   if ("err" in created) return createRefused(created.err);

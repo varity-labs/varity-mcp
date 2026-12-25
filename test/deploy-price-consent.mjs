@@ -73,7 +73,7 @@ async function call(name, args, routes = {}, answer) {
     const { pathname, search } = new URL(url);
     const route = `${init.method ?? "GET"} ${pathname}${search}`;
     calls.push(route);
-    const [status, body] = { ...PRICES, ...routes }[route] ?? [404, { code: route.includes("/demo-") ? "deployment_not_found" : "not_found" }];
+    const [status, body] = routes[route] ?? PRICES[route] ?? [404, { code: route.includes("/demo-") ? "deployment_not_found" : "not_found" }];
     if (typeof body === "string") return new Response(body, { status });
     return { ok: status < 300, status, json: async () => body };
   };
@@ -162,7 +162,7 @@ test("the user has four minutes to answer, a form without the value is a no, and
       "POST /api/github/changes": [201, { branch: "varity/x", commit_sha: "a".repeat(40), base_sha: "b".repeat(40) }],
     }, () => { Date.now = () => original.now() + 235_000; return YES; });
     assert.equal(slow.out.data?.accepted, true, JSON.stringify(slow.out));
-    assert.equal(slow.asked.length, 1);
+    assert.equal(slow.asked.length, 2);
   } finally {
     globalThis.setTimeout = original.setTimeout;
     Date.now = original.now;
@@ -179,7 +179,7 @@ test("with no served price nothing is asked, guessed or created, also with confi
   }
 });
 
-test("an accepted new app states its price; a private repository asks once and carries it to the folder deploy", async () => {
+test("an accepted new app states its price; repository approval does not authorize sending local files", async () => {
   const direct = await call("varity_deploy", { ...REPO, ...AGREED });
   assert.equal(direct.out.data.price.largest_plan_monthly_max_usd, 56.42);
   assert.match(direct.out.message, /Price: up to \$7\.31\/month .* on Starter, at most \$56\.42\/month on Pro/);
@@ -199,7 +199,8 @@ test("an accepted new app states its price; a private repository asks once and c
     "PUT /api/deployments/sources/src_0123456789abcdef0123456789abcdef": [200, { state: "sealed", digest: `sha256:${"a".repeat(64)}`, size: 1, file_count: 1, format: "tar.gz" }],
   }, { action: "accept", content: { confirm: true } });
   assert.equal(out.data?.accepted, true, JSON.stringify(out));
-  assert.equal(asked.length, 1, "one call asks once");
+  assert.equal(asked.length, 2, "repository and local files require separate answers");
+  assert.match(asked[1], /send .*local files/i);
   assert.equal(out.data.price.app_monthly_max_usd, 7.31);
 });
 
@@ -334,7 +335,8 @@ async function openCall(args, options, route) {
     return { ok: status < 300, status, json: async () => body };
   };
   try {
-    seen.result = await client.callTool({ name: "varity_deploy", arguments: { app_name: "acme-app", ...AGREED, ...args } }, undefined, options);
+    seen.result = await client.callTool({ name: "varity_deploy", arguments: { app_name: "acme-app", ...AGREED,
+      confirm_upload: true, confirm_private_copy: true, ...args } }, undefined, options);
   } catch (err) {
     seen.ended = err;
   }

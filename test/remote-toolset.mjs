@@ -27,7 +27,7 @@ const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
 const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
 const { createVarityServer } = await import("../dist/server.js");
 const { ElicitRequestSchema } = await import("@modelcontextprotocol/sdk/types.js");
-const { AGREED } = await import("./fixtures/priced-deploy.mjs");
+const { PRICE_AGREED: AGREED } = await import("./fixtures/priced-deploy.mjs");
 
 const LOCAL_30 = [
   "varity_agent_info", "varity_balance", "varity_build", "varity_cost_calculator", "varity_create_repo",
@@ -49,7 +49,7 @@ const REMOTE_2A = {
   varity_deploy_status: READ,
   varity_deploy_logs: READ,
   varity_show_deployment: READ,
-  varity_deploy_template: [false, false, false, true],
+  varity_deploy_template: [false, true, false, true],
   varity_deploy: [false, true, false, true],
   varity_redeploy: [false, true, false, true],
   varity_delete_deployment: [false, true, true, true],

@@ -6,7 +6,7 @@
  * and one agreement makes one machine.
  */
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
@@ -206,6 +206,66 @@ const priced = (app, largest, site = 0, database = DATABASE) => ({
 const REPO = { repo_url: "https://github.com/acme/app", app_name: "acme-app" };
 const demo = (monthlyUsd) => ({ "GET /api/templates/demo": [200, { template: { id: "demo", name: "Demo", requiredEnv: [], pricing: { monthlyUsd } } }] });
 const DEMO = { template: "demo", name: "acme-app" };
+
+test("R7: repository approval alone never sends local files when the origin is unreadable", async () => {
+  const path = tempDir("varity-origin-");
+  mkdirSync(join(path, ".git"));
+  writeFileSync(join(path, ".git", "config"), '[remote "origin"]\n\turl = https://github.com/acme/private\n');
+  writeFileSync(join(path, ".git", "HEAD"), "ref: refs/heads/main\n");
+  writeFileSync(join(path, "index.html"), "local-only");
+  const create = "POST /api/deployments";
+  const routes = { ...priced(7, 56), [create]: () => [422, { code: "source_repository_unreadable" }] };
+  const args = { path, app_name: "acme-app" };
+  const result = await call("varity_deploy", args, routes, { dialog: n => n === 1 ? YES : { action: "decline" } });
+  assert.deepEqual(result.sent, [create]);
+  assert.match(result.asked[1], /send .*local files/i);
+  assert.equal(result.out.error.code, "NOT_CONFIRMED");
+  const paid = await call("varity_deploy", { ...args, confirm: true, agreed_monthly_max_usd: 56.47,
+    agreed_smallest_plan_usd: 7, agreed_static_site_usd: 0 }, routes);
+  assert.deepEqual(paid.sent, [create]);
+  assert.match(paid.text, /confirm_upload: true/);
+});
+
+test("R7: upload approval does not authorize saving a private copy", async () => {
+  const path = tempDir("varity-retention-");
+  writeFileSync(join(path, "index.html"), "local-only");
+  const slot = "POST /api/deployments/sources";
+  const routes = { ...priced(7, 56), [slot]: () => [404, { code: "uploads_unavailable" }] };
+  const args = { path, app_name: "acme-app" };
+  const result = await call("varity_deploy", args, routes, { dialog: n => n === 1 ? YES : { action: "decline" } });
+  assert.deepEqual(result.sent, [slot]);
+  assert.match(result.asked[0], /send .*local files/i);
+  assert.match(result.asked[1], /private copy.*until.*delet/i);
+  assert.equal(result.out.error.code, "NOT_CONFIRMED");
+  const paid = { ...args, confirm: true, agreed_monthly_max_usd: 56.47, agreed_smallest_plan_usd: 7, agreed_static_site_usd: 0 };
+  const first = await call("varity_deploy", paid, routes);
+  assert.deepEqual(first.sent, []);
+  assert.match(first.text, /confirm_upload: true/);
+  const second = await call("varity_deploy", { ...paid, confirm_upload: true }, routes);
+  assert.deepEqual(second.sent, [slot]);
+  assert.match(second.text, /confirm_private_copy: true/);
+});
+
+test("R7: a changed template key list aborts before sending settings", async () => {
+  const route = "GET /api/templates/demo";
+  const catalog = requiredEnv => [200, { template: { id: "demo", name: "Demo", pricing: { monthlyUsd: 20 }, requiredEnv } }];
+  for (const after of [[], ["OTHER_KEY"], ["API_KEY", "OTHER_KEY"]]) {
+    const result = await call("varity_deploy_template", { ...DEMO, path: project }, { [route]: catalog(["API_KEY"]) },
+      { dialog: (_, routes) => { routes[route] = catalog(after); return YES; } });
+    assert.match(result.asked[0], /API_KEY/);
+    assert.deepEqual(result.sent, []);
+    assert.equal(result.out.error.code, "TEMPLATE_SETTINGS_CHANGED");
+  }
+});
+
+test("R7: invalid current prices cannot authorize a restart at the old price", async () => {
+  for (const monthlyTotalUsdE8 of ["bad", "", "-1", "0", "1e9", "1.5", null, 123, "9007199254740992"]) {
+    const result = await call("varity_redeploy", { name: "acme-app", confirm: true, agreed_monthly_max_usd: 14 },
+      { [APP]: live({ ...PAID, monthlyTotalUsdE8 }) });
+    assert.deepEqual(result.sent, [], String(monthlyTotalUsdE8));
+    assert.equal(result.out.error.code, "APP_NOT_READ");
+  }
+});
 
 test("a yes counts only for what the dialog said: the app and the price are read again, and a change is asked about again", async () => {
   const wentLive = { [APP]: live(PAID) };

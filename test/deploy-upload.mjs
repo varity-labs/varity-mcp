@@ -23,7 +23,7 @@ process.env.VARITY_DEPLOY_KEY = "deploy-key";
 const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
 const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
 const { createVarityServer } = await import("../dist/server.js");
-const { AGREED, DEPLOY_PRICE, LIVE_BILLING, PRICE_READ, withoutPriceReads } = await import("./fixtures/priced-deploy.mjs");
+const { AGREED, PRICE_AGREED, DEPLOY_PRICE, LIVE_BILLING, PRICE_READ, withoutPriceReads } = await import("./fixtures/priced-deploy.mjs");
 
 const SECRET_VALUE = "sk_live_DO_NOT_LEAK_7f3a";
 const RUN_ID = "19c9f0b2-5ffa-4391-a096-dd964787f929";
@@ -100,7 +100,7 @@ async function callTool(routes, args, toolset, credentialProvider) {
   const client = new Client({ name: "u6-test", version: "1" });
   await client.connect(clientSide);
   try {
-    const result = await client.callTool({ name: "varity_deploy", arguments: { ...AGREED, ...args } });
+    const result = await client.callTool({ name: "varity_deploy", arguments: { ...(toolset === "remote" ? PRICE_AGREED : AGREED), ...args } });
     const text = result.content[0].text;
     return { text, out: JSON.parse(text), calls: stub.calls };
   } finally {
@@ -394,6 +394,8 @@ test("the remote toolset keeps the no-folder copy: no upload promise, no path or
   await client.close();
   assert.equal(tool.inputSchema.properties.path, undefined);
   assert.equal(tool.inputSchema.properties.source, undefined);
+  assert.equal(tool.inputSchema.properties.confirm_upload, undefined);
+  assert.equal(tool.inputSchema.properties.confirm_private_copy, undefined);
 });
 
 test("server refusals are explained plainly and never start a deploy", async () => {

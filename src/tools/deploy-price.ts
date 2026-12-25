@@ -9,8 +9,7 @@ import { ownVolumeRefusal as unsupportedVolume, servingLabel, servingStatus } fr
 /**
  * What a deploy or a restart costs and holds, in plain words, and the question
  * before a live app is replaced at that price. Every amount is
- * read from the served price of the call; the one written here is the minimum
- * of a deleted app (billing-meter `STOP_MINIMUM_USD_E8`), which no route serves.
+ * read from the served price of the call. No route serves the deletion minimum.
  * Usage itself is not rounded up. The hold rules
  * are billing-meter's: one month's maximum per app and month, shared by that
  * month's runs except in the month's last two hours (`gateway_reserved_backing`),
@@ -21,7 +20,7 @@ import { ownVolumeRefusal as unsupportedVolume, servingLabel, servingStatus } fr
 const holds = (amount: string) => `Varity holds one month's price from your balance (${amount}) and releases what you do not use, usually within 30 minutes after the app stops.`;
 
 /** What running time costs. An app that is free when it is deleted owes no minimum. */
-export const RUNNING_TIME = "only for the time it runs, but a paid app that is deleted costs at least $0.01 in total";
+export const RUNNING_TIME = "for running time, subject to a minimum charge when you delete a paid app";
 
 export interface DeployPrice {
   app_monthly_max_usd: number;
@@ -89,7 +88,11 @@ export async function readDeployPrice(image: boolean, volumeGb: number | undefin
 async function readLargestPlan(app: PublicDeployment, addedGb: number, code: boolean): Promise<LargestPlan> {
   const largest = await readLargest(addedGb, code);
   const attachedGb = Number(app.billing?.persistentStorageGb ?? 0);
-  const attachedUsd = attachedGb > 0 ? (attachedGb * Number(app.billing?.storageUsdPerGbMonthE8)) / 1e8 : 0;
+  const rate = attachedGb > 0 ? positiveE8(app.billing?.storageUsdPerGbMonthE8) : 0;
+  if (!Number.isSafeInteger(attachedGb) || attachedGb < 0 || rate === null) throw new Error("Missing storage price");
+  const attached = attachedGb * rate;
+  if (!Number.isSafeInteger(attached)) throw new Error("Invalid storage price");
+  const attachedUsd = attached / 1e8;
   return { ...largest, monthly_max_usd: Math.round((largest.monthly_max_usd + attachedUsd) * 100) / 100 };
 }
 
@@ -210,6 +213,12 @@ function priceChange(billing: Billing, now: number, next: number): string {
 
 type Billing = Record<string, unknown> | null | undefined;
 
+function positiveE8(value: unknown): number | null {
+  if (typeof value !== "string" || !/^[0-9]+$/.test(value)) return null;
+  const amount = Number(value);
+  return Number.isSafeInteger(amount) && amount > 0 ? amount : null;
+}
+
 /** What a live app pays now: 0 when it is free on this account, null when no monthly price is served. */
 export function servedMonthly(billing: Billing): number | null {
   const monthly = billing?.fixed_monthly_cost_usd;
@@ -227,9 +236,15 @@ export function servedMonthly(billing: Billing): number | null {
  */
 export function nextMonthly(billing: Billing, addedGb = 0): number | null {
   const served = servedMonthly(billing);
-  if (served === null || (served === 0 && addedGb <= 0) || typeof billing?.monthlyTotalUsdE8 !== "string") return served;
-  const total = Number(billing.monthlyTotalUsdE8) + (addedGb ? addedGb * Number(billing.storageUsdPerGbMonthE8) : 0);
-  return Number.isFinite(total) && total > 0 ? Math.round(total / 1e6) / 100 : served;
+  if (served === null || !billing) return null;
+  // Only legacy records without a new quote can keep the locked price.
+  if (!("monthlyTotalUsdE8" in billing) && !addedGb) return served;
+  const base = positiveE8(billing.monthlyTotalUsdE8);
+  const rate = addedGb ? positiveE8(billing.storageUsdPerGbMonthE8) : 0;
+  if (base === null || rate === null) return null;
+  if (served === 0 && !addedGb) return 0;
+  const total = base + addedGb * rate;
+  return Number.isSafeInteger(total) ? total / 1e8 : null;
 }
 
 /** The app's own read before a restart; a slow one must not keep the user waiting. */

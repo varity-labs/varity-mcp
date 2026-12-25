@@ -111,6 +111,7 @@ const isAgreed = ({ amount, agreed }: AskedPrice) => amount === agreed;
 /** One question about a paid create, a replacement or a restart. */
 export interface Question {
   tool: string; question: string; yes: string; confirm: boolean | undefined; prices: AskedPrice[]; data: Record<string, unknown>;
+  files?: { argument: "confirm_upload" | "confirm_private_copy"; agreed?: boolean };
   /** The argument `confirm` came from, what a refusal says did not happen, and another way on. */
   argument?: "confirm" | "confirm_replace"; nothing?: string; otherwise?: string; refusal?: string;
   /** What ties one agreement to one machine or app, so that a repeat of the confirming call creates no second one. */
@@ -120,6 +121,17 @@ export interface Question {
 export type Asked = Question | ReturnType<typeof errorResponse> | ReturnType<typeof successResponse> | null;
 /** What one tool call knows of the user's answers: how long they took, and what was agreed last. */
 export interface Answers { answerMs: number; agreed?: string }
+
+/** Sending local files and retaining a copy require distinct, explicit permission. */
+export function folderQuestion(asked: Asked, scope: "upload" | "private_copy", consent: { confirm_upload?: boolean; confirm_private_copy?: boolean }): Asked {
+  if (!asked || "content" in asked) return asked;
+  const upload = scope === "upload";
+  const argument = upload ? "confirm_upload" : "confirm_private_copy";
+  const permission = upload ? "Send this folder's local files to Varity for upload?"
+    : "Send this folder's local files to Varity and keep a private copy until the deployment is deleted?";
+  return { ...asked, question: `${permission} ${asked.question}`, files: { argument, agreed: consent[argument] },
+    data: { ...asked.data, file_permission: argument } };
+}
 
 /** The question of a restart, which `tool` cannot name in the settings and the restart tool alike. */
 export const changeQuestion = (change: Omit<Question, "tool" | "nothing">): Question => ({ tool: "this tool", nothing: "nothing was sent or changed", ...change });
@@ -135,7 +147,7 @@ export const changeQuestion = (change: Omit<Question, "tool" | "nothing">): Ques
 export async function askBeforePaying(server: McpServer, first: Asked, read?: () => Promise<Asked>, answers: Answers = { answerMs: 0 }) {
   for (let asked = first; ; asked = await read()) {
     if (!asked || "content" in asked) return asked;
-    const said = JSON.stringify([asked.question, asked.prices.map(({ amount }) => amount)]);
+    const said = JSON.stringify([asked.files?.argument, asked.question, asked.prices.map(({ amount }) => amount)]);
     if (said === answers.agreed) return null;
     const askedAt = Date.now();
     const refusal = await askOnce(server, asked, answers.agreed === undefined ? "" : "Something changed after your answer, so please answer again. ");
@@ -155,7 +167,7 @@ export async function askBeforePaying(server: McpServer, first: Asked, read?: ()
  */
 async function askOnce(
   server: McpServer,
-  { tool, question, yes, confirm, prices, data, key, argument = "confirm", nothing = "nothing was created or charged", otherwise = "", refusal = "NOT_CONFIRMED" }: Question,
+  { tool, question, yes, confirm, prices, data, key, files, argument = "confirm", nothing = "nothing was created or charged", otherwise = "", refusal = "NOT_CONFIRMED" }: Question,
   changed: string
 ) {
   const other = prices.find((price) => price.agreed !== undefined && !isAgreed(price));
@@ -166,8 +178,9 @@ async function askOnce(
     return errorResponse(refusal, `The user did not confirm, so ${nothing}.`, "Ask the user before trying again.");
   }
   if (answer === "unanswered") return notAnswered(stated, nothing);
-  if (confirm === true && prices.every(isAgreed) && key?.given !== false) return null;
-  const again = [...prices.map(({ argument: name, amount }) => `${name}: ${amount}`), ...(key ? [`${key.argument}: "${key.value}"`] : []), `${argument}: true`];
+  if (confirm === true && prices.every(isAgreed) && key?.given !== false && (!files || files.agreed === true)) return null;
+  const again = [...prices.map(({ argument: name, amount }) => `${name}: ${amount}`), ...(key ? [`${key.argument}: "${key.value}"`] : []),
+    ...(files ? [`${files.argument}: true`] : []), `${argument}: true`];
   return successResponse(
     { confirmation_required: true, sent: false, ...data, ...(key ? { [key.argument]: key.value } : {}) },
     `${stated} Nothing has been sent yet. Ask the user; if they agree, call ${tool} again with the same arguments` +

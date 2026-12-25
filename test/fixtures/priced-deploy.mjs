@@ -14,7 +14,8 @@ export const withoutPriceReads = (calls) => calls.filter((call) => (call.route ?
 /** What a live app pays: the price above, so that `AGREED` also agrees to replace it. */
 export const LIVE_BILLING = { fixed_monthly_cost_usd: 7 };
 /** What a client without a dialog sends once the user agreed to the prices of an earlier answer: exactly the price above. */
-export const AGREED = { confirm: true, agreed_monthly_max_usd: 7, agreed_smallest_plan_usd: 7, agreed_static_site_usd: 7 };
+export const PRICE_AGREED = { confirm: true, agreed_monthly_max_usd: 7, agreed_smallest_plan_usd: 7, agreed_static_site_usd: 7 };
+export const AGREED = { ...PRICE_AGREED, confirm_upload: true, confirm_private_copy: true };
 /** The arguments of a test call whose subject is not the consent step: a paid create is agreed to (the test templates cost $14). */
 export const withAgreement = (name, args = {}) =>
   name === "varity_deploy" ? { ...AGREED, ...args }

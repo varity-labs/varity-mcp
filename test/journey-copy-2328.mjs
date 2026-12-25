@@ -96,7 +96,7 @@ test("J-17: the estimate is in plain words; the served note stays exact in data"
     "/api/pricing": [200, { profile: "web-app", currency: "USD", monthly_max_usd: 7, billing_model: "reserved_monthly_max_prorated", billing_note: note, mode: "dynamic" }],
   });
   assert.equal(out.message,
-    "web-app: up to $7.00/month (monthly maximum, USD). You pay only for the time it runs, but a paid app that is deleted costs at least $0.01 in total, and never more than that price in a month.");
+    "web-app: up to $7.00/month (monthly maximum, USD). You pay for running time, subject to a minimum charge when you delete a paid app, and never more than that price in a month.");
   assert.doesNotMatch(out.message, /pricing interface|reserved deployment|prorated/);
   assert.equal(out.data.billing_note, note);
 });

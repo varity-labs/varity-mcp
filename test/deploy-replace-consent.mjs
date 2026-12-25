@@ -147,6 +147,16 @@ test("402: replacing a free app needs agreed_monthly_max_usd: 0; with no served 
     live({ fixed_monthly_cost_usd: 7, billing_basis: "free_allowance", monthlyTotalUsdE8: "700000000", storageUsdPerGbMonthE8: "10000000" }));
   assert.match(stored.out.message, /It is free on this account now and costs up to \$8\.00\/month after this\..* agreed_monthly_max_usd: 8, /, "added storage ends the free price");
   assert.equal(sent(stored), 0);
+  for (const billing of [{ monthlyTotalUsdE8: "700000000" }, {}, { monthlyTotalUsdE8: "700000000", storageUsdPerGbMonthE8: "bad" }]) {
+    const invalid = await run({ ...REPO, agreed_monthly_max_usd: 7, volume_size: 10, volume_path: "/data" },
+      live({ fixed_monthly_cost_usd: 7, ...billing }));
+    assert.equal(sent(invalid), 0, "missing or invalid storage rate must block replacement");
+    assert.equal(invalid.out.error.code, "PRICE_UNAVAILABLE");
+  }
+  const unpricedStorage = await run({ ...REPO, agreed_monthly_max_usd: 7 },
+    live({ fixed_monthly_cost_usd: 7, monthlyTotalUsdE8: "700000000", persistentStorageGb: 10 }));
+  assert.equal(sent(unpricedStorage), 0);
+  assert.equal(unpricedStorage.out.error.code, "PRICE_UNAVAILABLE");
 
   for (const routes of [live(null), live({ fixed_monthly_cost_usd: 7 }, { [PRICE_READ]: [503, { code: "x" }] })]) {
     const unread = await run({ ...REPO, agreed_monthly_max_usd: 7 }, routes);
