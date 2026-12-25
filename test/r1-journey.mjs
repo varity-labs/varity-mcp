@@ -1,0 +1,347 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { runJourney } from "../scripts/r1-journey.mjs";
+
+const app = "r1-abc123def456";
+const path = `/isolated/${app}`;
+const marker = "unique-test-marker-123456";
+const url = `https://varity.app/${app}/`;
+const id = "11111111-aaaa-4444-aaaa-aaaaaaaaaaaa";
+const run = "22222222-bbbb-4444-bbbb-bbbbbbbbbbbb";
+const removal = "33333333-cccc-4444-cccc-cccccccccccc";
+const name = `0123456789abcdef-${app}`;
+const repo = { name, full_name: `sandbox/${name}`, private: true, created_by: "deploy_key", id: 77 };
+const source = { type: "repository", repository_url: `https://github.com/${repo.full_name}` };
+const price = {
+  smallest_plan: "small", largest_plan: "large", app_monthly_max_usd: 2,
+  largest_plan_monthly_max_usd: 17, static_site_monthly_usd: 0,
+  database_storage: { gb: 1, monthly_usd: 1 },
+};
+const artifact = { version: "0.0.1", sha256: "a".repeat(64) };
+const owner = "synthetic-a";
+const other = "synthetic-b";
+
+function fixture() {
+  const calls = [], events = [];
+  let state = "empty", now = 0;
+  const options = {
+    expected: artifact, folder: { path, app, marker },
+    clock: { now: () => now, sleep: ms => { now += ms; } },
+    attest: () => ({ ...artifact, owner, other, synthetic: true, isolated: true, stdio: true, noDialog: true }),
+    inventory() {
+      events.push(`inventory:${state}`);
+      return {
+        owner, authoritative: true, fresh: true, complete: true, consistent: true, exclusive: true, truncated: false,
+        deployments: state === "empty" ? [] : [{
+          id, app_name: app, source, run_id: state === "deleted" ? removal : run, status: state,
+        }],
+        repositories: state === "live" ? [{ ...repo }] : [],
+      };
+    },
+    consent({ permission }) { events.push(permission); return true; },
+    probe(target) {
+      events.push(`probe:${state}`);
+      return { url: target, redirected: false, fresh: true, status: state === "live" ? 200 : 404,
+        body: state === "live" ? marker : "missing" };
+    },
+    crossCheck(copy) {
+      events.push("cross");
+      const refusal = { status: 403, body: { code: "repo_authority_required", message: "Denied" } };
+      return { owner: other, ...copy, reference: refusal, response: structuredClone(refusal) };
+    },
+    client: {
+      getServerVersion: () => ({ name: "varity", version: artifact.version }),
+      callTool({ name, arguments: args }, schema, opts) {
+        assert.equal(schema, undefined);
+        assert.ok(opts.timeout > 0 && opts.signal instanceof AbortSignal);
+        calls.push({ name, args });
+        events.push(name);
+        let data;
+        if (name === "varity_deploy" && !args.confirm_private_copy) {
+          data = { app_name: app, live: false, confirmation_required: true, sent: false, price,
+            file_permission: args.confirm_upload ? "confirm_private_copy" : "confirm_upload" };
+        } else if (name === "varity_deploy") {
+          state = "live";
+          data = { accepted: true, id, app_name: app, run_id: run, public_status: "deploying",
+            price, source: "varity_private_repository", saved_files: 1, secret_files_not_saved: [], left_out_count: 0 };
+        } else if (name === "varity_delete_deployment") {
+          state = "deleted";
+          data = { deployment: id, run_id: removal, public_status: "deleting", source_copy: "deletion_queued", deleted: false };
+        } else {
+          assert.equal(name, "varity_deploy_status");
+          const live = state === "live";
+          data = { deployment: { id, appName: app, name: app, run_id: live ? run : removal, status: state,
+            run_status: state, url: live ? url : undefined, billing: { state: live ? "active" : "stopped" },
+            outcome: { classification: "succeeded" } } };
+        }
+        return { content: [{ type: "text", text: JSON.stringify({ success: true, data, message: "Terms" }) }] };
+      },
+    },
+  };
+  return { options, calls, events };
+}
+
+test("separate file permissions, one private create, bound status and deletion, independent retirement", async () => {
+  const { options, calls, events } = fixture();
+  assert.deepEqual(await runJourney(options), { ok: true, recoveryRequired: false });
+  const initial = { app_name: app, path, source: "upload" };
+  const upload = { ...initial, confirm: true, confirm_upload: true, agreed_monthly_max_usd: 17,
+    agreed_smallest_plan_usd: 2, agreed_static_site_usd: 0 };
+  assert.deepEqual(calls.map(c => c.args), [initial, upload, { ...upload, confirm_private_copy: true },
+    { deployment_id: id }, { deployment_id: id }, { deployment_id: id }]);
+  assert.deepEqual(events, [
+    "inventory:empty", "varity_deploy", "confirm_upload", "inventory:empty", "varity_deploy",
+    "confirm_private_copy", "inventory:empty", "varity_deploy", "inventory:live", "varity_deploy_status",
+    "probe:live", "cross", "inventory:live", "varity_delete_deployment", "varity_deploy_status",
+    "inventory:deleted", "probe:deleted",
+  ]);
+});
+
+function editTool(options, at, edit) {
+  const call = options.client.callTool;
+  let number = 0;
+  options.client.callTool = (...params) => {
+    const result = call(...params);
+    if (++number !== at) return result;
+    const body = JSON.parse(result.content[0].text);
+    const replacement = edit(body.data, body, params[2]);
+    result.content[0].text = JSON.stringify(body);
+    return replacement ?? result;
+  };
+}
+
+function editView(options, at, edit) {
+  const read = options.inventory;
+  let number = 0;
+  options.inventory = signal => {
+    const view = read(signal);
+    if (++number === at) edit(view);
+    return view;
+  };
+}
+
+async function refuses(modify, expectedCalls, recovery = false, stage) {
+  const { options, calls, events } = fixture();
+  modify(options);
+  const result = await runJourney(options);
+  assert.deepEqual(result, { ok: false, recoveryRequired: recovery, stage: stage ?? result.stage });
+  assert.ok(["preflight", "upload", "retention", "create", "binding", "live", "marker", "isolation", "cleanup"].includes(result.stage));
+  assert.equal(calls.length, expectedCalls);
+  assert.ok(calls.filter(c => c.args.confirm_private_copy).length <= 1);
+  assert.ok(calls.filter(c => c.name === "varity_delete_deployment").length <= 1);
+  for (const { args } of calls) {
+    assert.ok(!("confirm_replace" in args));
+    if (args.deployment_id) assert.equal(args.deployment_id, id);
+  }
+  return events;
+}
+
+test("no call on missing operators, wrong client/artifact, unsafe namespace or unverifiable baseline", async () => {
+  for (const key of ["attest", "inventory", "probe", "crossCheck", "consent", "expected", "folder"]) {
+    await refuses(o => { delete o[key]; }, 0);
+  }
+  for (const patch of [{ synthetic: false }, { isolated: undefined }, { stdio: false }, { noDialog: false },
+    { owner: other }, { other: "" }, { version: "0.0.2" }, { sha256: "b".repeat(64) }]) {
+    await refuses(o => { const evidence = o.attest(); o.attest = () => ({ ...evidence, ...patch }); }, 0);
+  }
+  await refuses(o => { o.client.getServerVersion = () => ({ name: "varity", version: "0.0.2" }); }, 0);
+  await refuses(o => { o.folder.path = "/"; }, 0);
+  await refuses(o => { o.folder.app = "../elsewhere"; }, 0);
+  for (const patch of [{ deployments: [{ app_name: app }] }, { repositories: [repo] }, { truncated: true },
+    { fresh: false }, { fresh: undefined }, { consistent: false }, { authoritative: false },
+    { complete: false }, { exclusive: false }, { owner: other }]) {
+    for (const at of [1, 2, 3]) await refuses(o => editView(o, at, v => Object.assign(v, patch)), at - 1);
+  }
+});
+
+test("reject malformed/error envelopes, replacement, denial and any reprice without committing", async () => {
+  for (const result of [{ content: [] }, { content: [{ type: "text", text: "not JSON" }] },
+    { isError: true, content: [{ type: "text", text: "{}" }] }]) {
+    await refuses(o => editTool(o, 1, () => result), 1);
+  }
+  for (const patch of [{ live: true }, { serving_status: {} }, { app_name: "someone-else" }, { sent: true },
+    { file_permission: "confirm_private_copy" }, { price: { ...price, static_site_monthly_usd: null } }]) {
+    await refuses(o => editTool(o, 1, data => { Object.assign(data, patch); }), 1);
+  }
+  for (const permission of ["confirm_upload", "confirm_private_copy"]) {
+    await refuses(o => { o.consent = q => q.permission !== permission; }, permission === "confirm_upload" ? 1 : 2);
+  }
+  for (const patch of [{ static_site_monthly_usd: 1 }, { largest_plan_monthly_max_usd: 18 },
+    { app_monthly_max_usd: 4 }, { database_storage: { gb: 2, monthly_usd: 1 } }]) {
+    await refuses(o => editTool(o, 2, d => { Object.assign(d.price, patch); }), 2);
+  }
+  await refuses(o => editTool(o, 2, d => { d.live = true; }), 2, true);
+  await refuses(o => editTool(o, 2, () => { throw Error("private diagnostic"); }), 2, true);
+});
+
+test("lost acceptance or orphaned private save reconciles even without a deployment id; never name-delete", async () => {
+  for (const patch of [{ id: null }, { id: app }, { run_id: "" }, { app_name: "other" },
+    { accepted: false }, { source: "upload" }, { update: "in_place" }]) {
+    const events = await refuses(o => editTool(o, 3, d => { Object.assign(d, patch); }), 3, true);
+    assert.equal(events.at(-1), "inventory:live");
+  }
+  const events = await refuses(o => {
+    editTool(o, 3, () => ({ isError: true, content: [{ type: "text", text: "commit failed" }] }));
+    editView(o, 4, v => { v.deployments = []; });
+  }, 3, true, "create");
+  assert.equal(events.at(-1), "inventory:live");
+});
+
+test("before deletion even on failure: reject ambiguous, stale, divergent or rebound owner data", async () => {
+  for (const edit of [
+    v => { v.repositories = []; }, v => v.repositories.push(repo), v => { v.repositories[0].private = false; },
+    v => { v.repositories[0].created_by = "portal"; }, v => { v.deployments[0].id = removal; },
+    v => { v.deployments[0].run_id = removal; }, v => { v.deployments[0].source = { ...source, repository_url: `${source.repository_url}.evil` }; },
+    v => { v.owner = other; }, v => { v.complete = false; }, v => { v.fresh = false; },
+    v => { v.consistent = false; }, v => { v.exclusive = false; },
+  ]) {
+    await refuses(o => editView(o, 4, edit), 3, true);
+    await refuses(o => {
+      editView(o, 5, edit);
+      o.probe = () => { throw Error("private"); };
+    }, 4, true);
+  }
+  await refuses(o => editView(o, 5, v => { v.repositories[0].id++; }), 4, true);
+});
+
+test("bind status to app and run; failed or contradictory status cannot pass on reachable HTTP", async () => {
+  for (const patch of [{ id: removal }, { appName: "other" }, { run_id: removal }]) {
+    await refuses(o => editTool(o, 4, d => { Object.assign(d.deployment, patch); }), 4, true);
+  }
+  for (const patch of [{ status: "failed" }, { run_status: "failed" }, { outcome: { classification: "cancelled" } },
+    { url: `${url}other/` }, { url: "https://varity.app.example/" }, { url: url.replace("https", "http") }]) {
+    await refuses(o => editTool(o, 4, d => { Object.assign(d.deployment, patch); }), 6, false, "live");
+  }
+  await refuses(o => editTool(o, 3, d => { d.price.static_site_monthly_usd = 1; }), 5, false, "binding");
+});
+
+test("exact fresh marker and other-owner reference denial, never a shell, redirect or generic forbidden", async () => {
+  for (const patch of [{ fresh: false }, { redirected: true }, { url: "https://example.org/" },
+    { body: `<html>${marker}</html>` }, { status: 302 }]) {
+    await refuses(o => {
+      const read = o.probe;
+      o.probe = (target, init) => {
+        assert.equal(target, url);
+        assert.equal(init.redirect, "manual");
+        assert.equal(init.cache, "no-store");
+        const response = read(target);
+        return response.status === 200 ? { ...response, ...patch } : response;
+      };
+    }, 6, false, "marker");
+  }
+  for (const patch of [{ owner }, { id: 1 }, { name: "wrong" }, { response: { status: 401 } },
+    { response: { status: 403, body: { code: "repo_authority_required", message: "leak" } } }]) {
+    await refuses(o => {
+      const check = o.crossCheck;
+      o.crossCheck = copy => ({ ...check(copy), ...patch });
+    }, 6, false, "isolation");
+  }
+});
+
+test("stale absence, ID reuse, incomplete deletion and mismatched delete run require recovery", async () => {
+  for (const patch of [{ fresh: false }, { truncated: true }, { complete: false }, { consistent: false },
+    { repositories: [{ ...repo, id: 88 }] }, { repositories: [{ ...repo, name: "renamed" }] }]) {
+    await refuses(o => editView(o, 6, v => Object.assign(v, patch)), 6, true, "cleanup");
+  }
+  await refuses(o => editTool(o, 6, d => { d.deployment.run_id = run; }), 6, true);
+  for (const patch of [{ deployment: app }, { run_id: run }, { source_copy: "not_queued" }]) {
+    await refuses(o => editTool(o, 5, d => { Object.assign(d, patch); }), 5, true);
+  }
+});
+
+test("a lost delete response still triggers a fresh orphan check without a second write", async () => {
+  const events = await refuses(o => editTool(o, 5, () => { throw Error("sensitive diagnostic"); }), 5, true);
+  assert.equal(events.at(-1), "inventory:deleted");
+});
+
+test("clock advances while waiting for live, copy removal and cache retirement", async () => {
+  const { options, calls } = fixture();
+  editTool(options, 4, d => {
+    Object.assign(d.deployment, { status: "deploying", run_status: "deploying", outcome: null });
+  });
+  editView(options, 6, v => { v.repositories = [repo]; });
+  const probe = options.probe;
+  let first = true;
+  options.probe = target => {
+    const result = probe(target);
+    if (result.status === 404 && first) {
+      first = false;
+      return { ...result, status: 200, body: marker };
+    }
+    return result;
+  };
+  assert.equal((await runJourney(options)).ok, true);
+  assert.equal(options.clock.now(), 15_000);
+  assert.equal(calls.filter(c => c.name === "varity_delete_deployment").length, 1);
+});
+
+test("timeout while deploying starts a separate cleanup budget; billing, remaining copy or route hang cannot pass", async () => {
+  for (const stuck of ["deploying", "billing", "copy", "route"]) {
+    const { options, calls } = fixture();
+    const call = options.client.callTool;
+    options.client.callTool = (...params) => {
+      const result = call(...params);
+      const body = JSON.parse(result.content[0].text);
+      const d = body.data.deployment;
+      if (stuck === "deploying" && d?.status === "live") {
+        Object.assign(d, { status: "deploying", run_status: "deploying", outcome: null });
+      }
+      if (stuck === "billing" && d?.status === "deleted") d.billing.state = "active";
+      result.content[0].text = JSON.stringify(body);
+      return result;
+    };
+    if (stuck === "copy") {
+      const inventory = options.inventory;
+      options.inventory = () => {
+        const view = inventory();
+        if (view.deployments[0]?.status === "deleted") view.repositories = [repo];
+        return view;
+      };
+    }
+    if (stuck === "route") options.probe = target => ({
+      url: target, status: 200, fresh: true, redirected: false, body: marker,
+    });
+    const result = await runJourney(options);
+    assert.deepEqual(result, stuck === "deploying"
+      ? { ok: false, recoveryRequired: false, stage: "live" }
+      : { ok: false, recoveryRequired: true, stage: "cleanup" });
+    assert.equal(calls.filter(c => c.name === "varity_delete_deployment").length, 1);
+    assert.ok(options.clock.now() <= 600_000);
+  }
+});
+
+test("even uncooperative adapters time out and get an abort signal", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const at of [3, 4, 5]) {
+    const { options, calls } = fixture();
+    let signal, entered;
+    const started = new Promise(resolve => { entered = resolve; });
+    editTool(options, at, (_data, _body, opts) => {
+      signal = opts.signal;
+      entered();
+      return new Promise(() => {});
+    });
+    const pending = runJourney(options);
+    await started;
+    t.mock.timers.tick(240_000);
+    const result = await pending;
+    assert.equal(signal.aborted, true);
+    assert.equal(result.ok, false);
+    assert.equal(result.recoveryRequired, at !== 4);
+    assert.equal(calls.filter(c => c.name === "varity_delete_deployment").length, at === 3 ? 0 : 1);
+  }
+});
+
+test("contradictory status, delete or refusal evidence is not success", async () => {
+  await refuses(o => editTool(o, 4, d => { d.deployment.no_active_release = true; }), 6, false, "live");
+  await refuses(o => editTool(o, 4, d => { d.outcome = { classification: "user_workload_failure" }; }), 6);
+  await refuses(o => editTool(o, 5, d => { d.deleted = true; }), 5, true);
+  await refuses(o => {
+    const check = o.crossCheck;
+    o.crossCheck = copy => {
+      const denial = check(copy);
+      denial.reference.body.code = denial.response.body.code = "unrelated";
+      return denial;
+    };
+  }, 6, false, "isolation");
+});
