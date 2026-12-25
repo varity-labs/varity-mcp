@@ -28,20 +28,24 @@ function refusal(error: VarityPublicApiError): { code: string; message: string }
     : { code: error.code, message: error.message };
 }
 
+const unavailable = () => errorResponse("METRICS_UNAVAILABLE", "Could not load deployment metrics.", "Retry in a moment.");
+
 export function registerDeploymentMetricsTool(server: McpServer): void {
   server.registerTool(
     "varity_deployment_metrics",
     {
       title: "Deployment Metrics",
       description:
-        "Read the measured CPU, memory, network, storage, request and latency numbers of a deployment, " +
+        "Read the measured CPU, memory, GPU, network, storage, request and latency numbers of a deployment, " +
         "with each attached database on its own under services. " +
         "Use this when a developer asks how much an app uses, how busy it is, or whether it is near its limits. " +
-        "Values are exactly what Varity measured, in the unit that ends their name. " +
+        "Values are the API's own; names carry the unit (bytes, seconds, ms, cores). " +
+        "totals cover the app's whole life, not the window, and leave its databases out; each run covers its own whole life, " +
+        "and a database's network counts since that database last started. " +
         "null means not measured, never zero: say so and give the signal's reason.",
       inputSchema: {
         deployment: deploymentRef().describe("The deployment id or app name to read metrics for."),
-        window: z.enum(WINDOWS).optional().describe("How far back to look (default: 24h)."),
+        window: z.enum(WINDOWS).optional().describe("How far back the points over time go (default: 24h). It limits only the points over time, not totals, runs or services."),
         include_series: z
           .boolean()
           .optional()
@@ -54,6 +58,8 @@ export function registerDeploymentMetricsTool(server: McpServer): void {
         const body = await publicApiGet<Fields>(
           `/api/deployments/${encodeURIComponent(deployment)}/metrics${window ? `?window=${window}` : ""}`
         );
+        // Every readable answer has signals; the client hands an unreadable 200 over as {}.
+        if (!isFields(body.signals)) return unavailable();
         const { series, ...rest } = body;
         const newestOnly = !include_series && Array.isArray(series);
         const databases = Array.isArray(body.services) ? body.services.filter(isFields) : [];
@@ -65,7 +71,11 @@ export function registerDeploymentMetricsTool(server: McpServer): void {
           newestOnly ? { ...rest, newest_point: series.at(-1) ?? null } : body,
           `Metrics of ${deployment}. ` +
             (missing.length > 0 ? `Not fully measured, which is not zero: ${missing.join("; ")}. ` : "") +
-            (newestOnly ? "Only the newest point is included; pass include_series: true for all of them." : "")
+            (!newestOnly
+              ? ""
+              : series.length > 0
+                ? "Only the newest point is included; pass include_series: true for all of them."
+                : "There are no points over time.")
         );
       } catch (error) {
         if (error instanceof VarityPublicApiError) {
@@ -74,7 +84,7 @@ export function registerDeploymentMetricsTool(server: McpServer): void {
             ? "Use varity_deploy_status to confirm the deployment id or app name."
             : "Retry in a moment."));
         }
-        return errorResponse("METRICS_UNAVAILABLE", "Could not load deployment metrics.", "Retry in a moment.");
+        return unavailable();
       }
     }
   );

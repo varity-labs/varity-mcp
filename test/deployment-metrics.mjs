@@ -100,7 +100,7 @@ test("an older, empty or newer body is handed on and does not break the tool", a
     ...BODY, future: { a: null }, services: [null, "text", { service: "mysql", swap: { status: "unavailable", reason: null } }],
     signals: { ...BODY.signals, disk_speed: { status: "not_measured", reason: "new" }, odd: null },
   };
-  for (const body of [older, { ...BODY, services: [] }, newer, {}, { signals: null, services: null, series: null }]) {
+  for (const body of [older, { ...BODY, services: [] }, newer, { signals: {}, services: null, series: null }]) {
     const { isError, out } = await call({ deployment: "my-app", include_series: true }, body);
     assert.equal(isError, false);
     assert.deepEqual(out.data, body);
@@ -108,6 +108,25 @@ test("an older, empty or newer body is handed on and does not break the tool", a
   const { out } = await call({ deployment: "my-app" }, newer);
   assert.match(out.message, /disk_speed: not measured \(new\)/);
   assert.match(out.message, /mysql swap: unavailable/);
+});
+
+test("an answer without signals is a failed read, not a deployment without numbers", async () => {
+  const unreadable = [{}, { ...BODY, signals: null }, { ...BODY, signals: [] }];
+  for (const options of [undefined, { toolset: "remote", credentialProvider: async () => "k" }]) {
+    for (const body of unreadable) {
+      const { isError, out } = await call({ deployment: "my-app" }, body, 200, options);
+      assert.equal(isError, true);
+      assert.equal(out.error.code, "METRICS_UNAVAILABLE");
+      assert.match(out.error.suggestion, /retry/i);
+    }
+  }
+});
+
+test("with no points at all, the message does not promise one", async () => {
+  const { out } = await call({ deployment: "my-app" }, { ...BODY, series: [] });
+  assert.equal(out.data.newest_point, null);
+  assert.match(out.message, /There are no points over time/);
+  assert.doesNotMatch(out.message, /include_series/);
 });
 
 test("a refusal carries the served code and words, also when this route nests them", async () => {
@@ -126,4 +145,17 @@ test("a refusal carries the served code and words, also when this route nests th
 test("the hosted toolset serves the same answer", async () => {
   const { out } = await call({ deployment: "my-app", include_series: true }, BODY, 200, { toolset: "remote", credentialProvider: async () => "k" });
   assert.deepEqual(out.data, BODY);
+});
+
+test("the tool says which numbers the window limits, and that totals and databases are not among them", async () => {
+  const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: "metrics-test", version: "1" });
+  await createVarityServer().connect(serverSide);
+  await client.connect(clientSide);
+  const tool = (await client.listTools()).tools.find(({ name }) => name === "varity_deployment_metrics");
+  await client.close();
+  assert.match(tool.description, /GPU/);
+  assert.match(tool.description, /totals cover the app's whole life, not the window, and leave its databases out/);
+  assert.match(tool.description, /database's network counts since that database last started/);
+  assert.match(tool.inputSchema.properties.window.description, /limits only the points over time/);
 });
