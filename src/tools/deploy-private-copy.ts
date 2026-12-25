@@ -194,7 +194,7 @@ function refused(err: VarityPublicApiError, files: HostedChangeFile[]) {
 }
 
 /** A request's timeout: the default, cut to what is left before `deadlineAt` (ms since epoch). */
-function timeoutBefore(deadlineAt: number): number {
+export function timeoutBefore(deadlineAt: number): number {
   return Math.min(PUBLIC_API_GET_TIMEOUT_MS, deadlineAt - Date.now());
 }
 

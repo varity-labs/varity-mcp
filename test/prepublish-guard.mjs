@@ -146,6 +146,12 @@ test("2.3.31 live: a receipt passes only for the tarball it tested, also under n
   assert.equal(dryRun.status, 0, dryRun.output);
 });
 
+test("same-version altered tarball fails with the original valid receipt", () => {
+  const { status, output } = guard({ dist: PROMISE + "\n// changed build\n", receipt: RECEIPT });
+  assert.equal(status, 1, output);
+  assert.match(output, /tarball_sha256 names another build/, output);
+});
+
 test("SPA-2: a receipt whose evidence file is missing or whose sha256 differs is refused", () => {
   for (const [options, why] of [
     [{ evidence: null }, /evidence/],

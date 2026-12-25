@@ -74,7 +74,7 @@ test("U-ADV: varity_deploy never promises a folder upload or private code before
   const tool = (await client.listTools()).tools.find((t) => t.name === "varity_deploy");
   await client.close();
   const text = [tool.description, tool.inputSchema.properties.path.description, tool.inputSchema.properties.source.description].join(" ");
-  assert.doesNotMatch(text, /is uploaded to Varity directly|code stays private|no GitHub needed/i, text);
+  assert.doesNotMatch(text, /is uploaded to Varity directly|code stays private|no GitHub needed|is saved as a private copy|straight to Varity/i, text);
   assert.match(tool.description, new RegExp(NO_FOLDER_YET.replace(/[.?*+^$()|[\]\\]/g, "\\$&")), tool.description);
 });
 
@@ -84,7 +84,8 @@ test("E3 (fresh process): a private repo does not lead with an upload nobody has
   });
   const s = out.error.suggestion;
   assert.doesNotMatch(s, /I'll upload your project folder|your code stays private/, s);
-  assert.match(s, /varity_deploy with path set to the project folder and source "upload"/);
+  assert.match(s, /varity_deploy with path set to the project folder/);
+  assert.doesNotMatch(s, /source "upload"/);
   assert.match(s, /varity_list_templates/);
   assert.doesNotMatch(s, /gh repo edit|--visibility public/, s);
   assert.ok(out.error.message.includes(CHAT_AND_BUILD), out.error.message);
@@ -223,6 +224,32 @@ test("F4: machines text is one short line per machine; full records only in stru
   assert.equal(structured.data.machines[0].hardware.memory_mb, 21504);
 });
 
+test("machines list bounds oversized records and metadata without losing machine identity", async () => {
+  const huge = "🔥".repeat(100_000);
+  const { structured, size } = await call("varity_machines_list", {}, {
+    "GET /api/machines": [200, { machines: [{ ...machine(1, "active"), note: huge, access: SSH }], extra: huge }],
+  });
+  assert.ok(Buffer.byteLength(JSON.stringify(structured)) < 8192);
+  assert.ok(size < 8192);
+  const [record] = structured.data.machines;
+  assert.equal(record.machine_id, "m-1");
+  assert.equal(record.billing.state, "active");
+  assert.deepEqual(record.access, SSH);
+  assert.equal(record.truncated, true);
+});
+
+test("oversized lifecycle and catalog cannot hide a delete or imply verified access", async () => {
+  const note = "x".repeat(70_000);
+  const deleting = { ...machine(2, "active"), lifecycle: { operation: "delete_deployment", note }, access: SSH };
+  const { out, structured } = await call("varity_machines_list", { include_profiles: true }, {
+    "GET /api/machines": [200, { machines: [deleting] }],
+    "GET /api/deployment-profiles": [200, { note }],
+  });
+  assert.match(out.data.machines[0], /delete operation unverified, access unverified/);
+  assert.equal(structured.data.profiles_truncated, true);
+  assert.equal(structured.data.profiles, undefined);
+});
+
 test("F1: the deploy-key path tells a user without a card about Chat and Build", async () => {
   const { DEPLOY_KEY_ACTION } = await import("../dist/utils/public-api.js");
   const { KEY_SIGN_IN_LINE } = await import("../dist/utils/public-api.js");
@@ -309,8 +336,8 @@ test("r3/M1: server instructions: stdio routes the local folder to varity_deploy
   }
   assert.equal(texts.stdio,
     "To deploy the current folder, call varity_deploy with its absolute path. " +
-    "Varity packs it (honouring .gitignore, keeping secret files on this computer), keeps a private copy and builds it; " +
-    "poll varity_deploy_status by id until run_status is terminal. Report serving_status separately. Connect with varity_login; never ask for a key in chat. " +
+    "Ask before sending code. If available, Varity can save a private copy (.gitignore applies; secret files stay local). " +
+    "Poll varity_deploy_status by id until run_status is terminal. Report serving_status separately. Connect with varity_login; never ask for a key in chat. " +
     `If varity_deploy answers UPLOAD_UNAVAILABLE, offer Varity's Chat and Build: ${CHAT_AND_BUILD}`);
   assert.match(texts.remote, /varity_deploy \(public repo_url or image\)/);
   assert.match(texts.remote, /Never ask the user for a key in chat\./);

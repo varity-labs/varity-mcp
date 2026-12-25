@@ -45,6 +45,20 @@ const DELETE_POLL_INTERVAL_MS = 10_000;
 /** A list of every machine ever made outgrew what an assistant can read (VM-LIST: 306 machines, 615 KB). */
 const MACHINES_LIST_DEFAULT = 20;
 const MACHINES_LIST_MAX = 100;
+// Keep normal records intact. Never cut an identifier or SSH command mid-string.
+function boundedMachine(machine: Record<string, unknown>): Record<string, unknown> {
+  const fits = (value: unknown) => Buffer.byteLength(JSON.stringify(value)) <= 4096;
+  if (fits(machine)) return machine;
+  const lifecycle = machine.lifecycle as { operation?: unknown; status?: unknown } | undefined;
+  const compact: Record<string, unknown> = { truncated: true };
+  if (lifecycle?.operation === "delete_deployment") compact.lifecycle = { operation: lifecycle.operation };
+  const billing = { state: billingStateOf(machine) };
+  if (fits({ ...compact, billing })) compact.billing = billing;
+  for (const key of ["machine_id", "name", "lifecycle", "access", "hardware", "billing"]) {
+    if (key in machine && fits({ ...compact, [key]: machine[key] })) compact[key] = machine[key];
+  }
+  return compact;
+}
 const billingStateOf = (machine: Record<string, unknown>) =>
   (machine.billing as { state?: unknown } | null | undefined)?.state;
 /**
@@ -240,7 +254,8 @@ export function registerMachinesTools(server: McpServer): void {
         "that varity_machines_create accepts: CPU profiles by default, GPU VM profiles (with GPU model, " +
         "VRAM, hourly price and default_os_image) when gpu is true. " +
         "By default machines with stopped billing are hidden. Set include_stopped to list machines " +
-        "whose billing has stopped too, at most limit of them.",
+        "whose billing has stopped too, at most limit of them. Records over 4 KiB are marked truncated; " +
+        "profile catalogs over 64 KiB are omitted with profiles_truncated.",
       inputSchema: {
         include_profiles: z.boolean().optional().describe("Also return the machine profile catalog."),
         gpu: z.boolean().optional().describe("With include_profiles, return GPU VM profiles instead of CPU ones."),
@@ -264,7 +279,7 @@ export function registerMachinesTools(server: McpServer): void {
         const wanted = (include_stopped ? all : all.filter((m) => billingStateOf(m) !== "stopped")).sort(
           (a, b) => stoppedLast(a) - stoppedLast(b)
         );
-        const listed = wanted.slice(0, limit ?? MACHINES_LIST_DEFAULT);
+        const listed = wanted.slice(0, limit ?? MACHINES_LIST_DEFAULT).map(boundedMachine);
         const notListed = all.length - listed.length;
         const partial = machines.inventory_status === "partial" ? " Inventory partial; some machines could not be read." : "";
         const summary = include_stopped
@@ -273,8 +288,13 @@ export function registerMachinesTools(server: McpServer): void {
           : `${listed.length} machine(s) listed.` +
             (wanted.length > listed.length ? ` ${wanted.length - listed.length} more are not listed; raise limit to see them.` : "") +
             (all.length > wanted.length ? ` ${all.length - wanted.length} more with billing stopped are not listed; set include_stopped to list them.` : "");
-        const shared = { ...machines, total_count: all.length, not_listed_count: notListed, ...(profiles ? { profiles } : {}) };
-        // F4: the text carries one short line per machine; full records go in structured data only.
+        const shared = {
+          inventory_status: typeof machines.inventory_status === "string" ? machines.inventory_status.slice(0, 64) : undefined,
+          dropped_count: typeof machines.dropped_count === "number" ? machines.dropped_count : undefined,
+          total_count: all.length, not_listed_count: notListed,
+          ...(profiles && Buffer.byteLength(JSON.stringify(profiles)) > 64 * 1024 ? { profiles_truncated: true } : profiles ? { profiles } : {}),
+        };
+        // F4: one short line per machine; only structured data carries records.
         return successResponse(
           { ...shared, machines: listed.map(machineLine) },
           summary + partial,

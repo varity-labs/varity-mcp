@@ -35,7 +35,7 @@ const EXPECTED = {
   varity_dev_server: [false, false, false, false],
   varity_install_deps: [false, false, true, true],
   varity_create_repo: [false, false, false, true],
-  varity_deploy: [false, false, false, true],
+  varity_deploy: [false, true, false, true],
   varity_deploy_template: [false, false, false, true],
   varity_deploy_agent: [false, false, false, true],
   varity_machines_create: [false, false, false, true],

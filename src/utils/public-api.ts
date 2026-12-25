@@ -560,9 +560,9 @@ export interface UploadSourceSlot {
 }
 
 /** `POST /api/deployments/sources` — 201 {source_id, upload_url, max_bytes, expires_at}. */
-export async function createUploadSource(): Promise<UploadSourceSlot> {
+export async function createUploadSource(timeoutMs?: number): Promise<UploadSourceSlot> {
   const slot = await publicApiRequest<Partial<UploadSourceSlot>>("POST", "/api/deployments/sources", {
-    body: { format: "tar.gz" },
+    body: { format: "tar.gz" }, timeoutMs,
   });
   if (
     typeof slot.source_id !== "string" ||
@@ -585,23 +585,22 @@ export async function createUploadSource(): Promise<UploadSourceSlot> {
 const UPLOAD_TIMEOUT_MS = 10 * 60_000;
 
 /** `PUT <upload_url>` with the archive; 200 seals it. Refusals carry the served code. */
-export async function uploadSourceArchive(slot: UploadSourceSlot, archive: Uint8Array): Promise<void> {
+export async function uploadSourceArchive(slot: UploadSourceSlot, archive: Uint8Array, timeoutMs = UPLOAD_TIMEOUT_MS): Promise<void> {
   const method = (slot.upload_method ?? "PUT").toUpperCase();
   await publicApiRequest(method === "POST" ? "POST" : "PUT", slot.upload_url, {
     raw: { data: archive, contentType: "application/gzip" },
-    timeoutMs: UPLOAD_TIMEOUT_MS,
+    timeoutMs: Math.min(timeoutMs, UPLOAD_TIMEOUT_MS),
   });
 }
 
 /** `POST /api/deployments` from a sealed upload source; attribution rides in `source.client`. */
 export async function createUploadDeployment(
-  request: Record<string, unknown>,
-  sourceId: string
+  request: Record<string, unknown>, sourceId: string, timeoutMs?: number
 ): Promise<PublicRunAcceptance> {
   return idempotentCreate<PublicRunAcceptance>(
     "/api/deployments",
     { ...request, source: { type: "upload", source_id: sourceId, client: "mcp" } },
-    "mcp-deploy"
+    "mcp-deploy", timeoutMs
   );
 }
 

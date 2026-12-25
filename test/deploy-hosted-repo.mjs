@@ -569,10 +569,10 @@ test("M5: varity_deploy says precisely what happens to a folder without a readab
   const client = await connect();
   const tool = (await client.listTools()).tools.find((t) => t.name === "varity_deploy");
   await client.close();
-  const rule = "a folder without a readable GitHub repository is saved as a private copy Varity keeps (deleted with the deployment) and built";
+  const rule = "a folder without a readable GitHub repository can use a private copy if available";
   assert.ok(tool.description.includes(rule.replace(/^a/, "A")), tool.description);
   assert.ok(tool.inputSchema.properties.path.description.includes(rule), tool.inputSchema.properties.path.description);
-  assert.deepEqual(tool.annotations, { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true });
+  assert.deepEqual(tool.annotations, { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true });
 });
 
 test("STN-7: the folder rule's clause and sentence say the same thing", async () => {

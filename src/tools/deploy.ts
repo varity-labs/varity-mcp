@@ -15,7 +15,7 @@ import { agreedPlanInputs, askBeforePaying, confirmInput, confirmReplaceInput, t
 import { withProgress } from "../utils/progress.js";
 import type { CollectedFolder, PackedFolder } from "./pack.js";
 import { acceptedPrice, newAppQuestion, priceRefusal, readDeployPrice, replaceQuestion, type Consent, type DeployPrice } from "./deploy-price.js";
-import { appLookupRefusal, deployPrivateCopy, locatorName, type FolderDeploy, type ToolResult } from "./deploy-private-copy.js";
+import { appLookupRefusal, deployPrivateCopy, locatorName, PRIVATE_COPY_LIMITS, timeoutBefore, type FolderDeploy, type ToolResult } from "./deploy-private-copy.js";
 import {
   ARCHIVE_REFUSALS,
   deployDescription,
@@ -104,13 +104,12 @@ function unreadableRepository(canUpload: boolean, state: UploadState): [string, 
   const cases: Record<"available" | "unknown" | "unavailable" | "hosted", [string, string]> = {
     available: [
       message,
-      "Offer this first, in plain words: \"I'll upload your project folder to Varity instead; nothing is published to GitHub.\" " +
-        "Then call varity_deploy again with path set to the project folder and source \"upload\" (no repo_url). " +
+      "Ask first, then try varity_deploy with path set to the project folder (no repo_url). Varity may save a private copy. " +
         developerPaths,
     ],
     unknown: [
       message,
-      "If the user wants their own folder online, you may try varity_deploy with path set to the project folder and source \"upload\", " +
+      "With permission to send the code and save a private copy, you may try varity_deploy with path set to the project folder (no repo_url), " +
         "but do not promise it works: if it answers UPLOAD_UNAVAILABLE, Varity can't take a folder from this computer yet. " +
         developerPaths,
     ],
@@ -231,6 +230,12 @@ async function deployFolder(local: LocalSource, folder: string, deploy: FolderDe
 }
 
 async function uploadFolder(packed: PackedFolder, deploy: FolderDeploy, state: UploadState): Promise<UploadOutcome> {
+  const hardAt = deploy.startedAt + PRIVATE_COPY_LIMITS.hardDeadlineMs;
+  const deployBy = deploy.startedAt + PRIVATE_COPY_LIMITS.deployDeadlineMs;
+  const expired = (): UploadOutcome => ({
+    kind: "done",
+    result: errorResponse("FOLDER_SAVE_INCOMPLETE", "Time ran out before deployment started.", "Retry with the same folder and app name."),
+  });
   // `uploadError` marks the route off; that answer is the "off" outcome.
   const failed = (err: unknown, step: "upload" | "deploy"): UploadOutcome => {
     const answer = uploadError(err, step, state, deploy.appName);
@@ -238,7 +243,8 @@ async function uploadFolder(packed: PackedFolder, deploy: FolderDeploy, state: U
   };
   let sourceId: string;
   try {
-    const slot = await createUploadSource();
+    if (Date.now() > deployBy) return expired();
+    const slot = await createUploadSource(timeoutBefore(hardAt));
     if (packed.archive.length > slot.max_bytes) {
       return {
         kind: "done",
@@ -249,7 +255,8 @@ async function uploadFolder(packed: PackedFolder, deploy: FolderDeploy, state: U
         ),
       };
     }
-    await uploadSourceArchive(slot, packed.archive);
+    if (Date.now() > deployBy) return expired();
+    await uploadSourceArchive(slot, packed.archive, hardAt - Date.now());
     state.upload = "available";
     sourceId = slot.source_id;
   } catch (err) {
@@ -257,11 +264,12 @@ async function uploadFolder(packed: PackedFolder, deploy: FolderDeploy, state: U
   }
   let accepted: Awaited<ReturnType<typeof createUploadDeployment>>;
   try {
-    accepted = await createUploadDeployment({ app_name: deploy.appName, ...deploy.volume }, sourceId);
+    if (Date.now() > deployBy) return expired();
+    accepted = await createUploadDeployment({ app_name: deploy.appName, ...deploy.volume }, sourceId, timeoutBefore(hardAt));
   } catch (err) {
     return failed(err, "deploy");
   }
-  const acceptance = await lifecycleAcceptance(accepted);
+  const acceptance = await lifecycleAcceptance(accepted, timeoutBefore(hardAt));
   const agreed = acceptedPrice(deploy.price?.());
   const secrets = packed.secretPaths;
   const notes = [
@@ -430,14 +438,14 @@ export function registerDeployTool(server: McpServer, localSource?: LocalSource)
         ...agreedPlanInputs,
         confirm_replace: confirmReplaceInput,
       },
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
     },
     async ({ path, source, repo_url, app_name, image, port, volume_size, volume_path, confirm, agreed_monthly_max_usd, agreed_smallest_plan_usd, agreed_largest_plan_usd, agreed_static_site_usd, confirm_replace }: {
       path?: string; source?: "upload"; repo_url?: string; app_name?: string; image?: string; port?: number; volume_size?: number; volume_path?: string; confirm?: boolean; agreed_monthly_max_usd?: number; agreed_smallest_plan_usd?: number; agreed_largest_plan_usd?: number; agreed_static_site_usd?: number; confirm_replace?: boolean;
     }) => {
       const startedAt = Date.now();
       if ([repo_url, image, source].filter(Boolean).length > 1) {
-        return errorResponse("INVALID_SOURCE", "Pass one of repo_url, image or source \"upload\", not several.", "Choose one deploy source.");
+        return errorResponse("INVALID_SOURCE", localSource ? "Pass only one of repo_url, image or source." : "Pass repo_url or image, not both.", "Choose one deploy source.");
       }
       const volume: Record<string, unknown> = {};
       if (volume_size != null) volume.volume_size_gb = volume_size;

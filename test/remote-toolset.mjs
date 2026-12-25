@@ -50,7 +50,7 @@ const REMOTE_2A = {
   varity_deploy_logs: READ,
   varity_show_deployment: READ,
   varity_deploy_template: [false, false, false, true],
-  varity_deploy: [false, false, false, true],
+  varity_deploy: [false, true, false, true],
   varity_redeploy: [false, true, false, true],
   varity_delete_deployment: [false, true, true, true],
 };
@@ -108,6 +108,7 @@ test("remote varity_deploy takes a repo_url or image, never a local path or file
   const { tools } = await client.listTools();
   await client.close();
   const deploy = tools.find((tool) => tool.name === "varity_deploy");
+  assert.doesNotMatch(JSON.stringify(deploy), /folder|upload|private copy/i);
   const properties = Object.keys(deploy.inputSchema.properties ?? {});
   assert.ok(properties.includes("repo_url") && properties.includes("image"));
   assert.ok(!properties.includes("path"), "no local path remotely");
