@@ -129,9 +129,9 @@ async function refuses(modify, expectedCalls, recovery = false, stage) {
   assert.equal(calls.length, expectedCalls);
   assert.ok(calls.filter(c => c.args.confirm_private_copy).length <= 1);
   assert.ok(calls.filter(c => c.name === "varity_delete_deployment").length <= 1);
-  for (const { args } of calls) {
+  for (const { name, args } of calls) {
     assert.ok(!("confirm_replace" in args));
-    if (args.deployment_id) assert.equal(args.deployment_id, id);
+    if (name !== "varity_deploy") assert.deepEqual(args, { deployment_id: id });
   }
   return events;
 }
@@ -150,7 +150,59 @@ test("no call on missing operators, wrong client/artifact, unsafe namespace or u
   for (const patch of [{ deployments: [{ app_name: app }] }, { repositories: [repo] }, { truncated: true },
     { fresh: false }, { fresh: undefined }, { consistent: false }, { authoritative: false },
     { complete: false }, { exclusive: false }, { owner: other }]) {
-    for (const at of [1, 2, 3]) await refuses(o => editView(o, at, v => Object.assign(v, patch)), at - 1, at === 3);
+    for (const at of [1, 2, 3]) await refuses(o => editView(o, at, v => Object.assign(v, patch)), at - 1, at > 1);
+  }
+});
+
+test("unexpected deploy during either question reconciles app and copy without deleting by guess", async () => {
+  for (const at of [1, 2]) {
+    let reconciled = false;
+    const events = await refuses(o => {
+      editTool(o, at, (_data, body) => {
+        body.data = { accepted: true, id, app_name: app, run_id: run, public_status: "live",
+          source: "varity_private_repository", price, saved_files: 1, secret_files_not_saved: [], left_out_count: 0 };
+      });
+      editView(o, at + 1, view => {
+        reconciled = true;
+        view.deployments = [{ id, app_name: app, run_id: run, status: "live", source }];
+        view.repositories = [repo];
+      });
+    }, at, true);
+    assert.ok(reconciled);
+    assert.equal(events.filter(e => e.startsWith("confirm_")).length, at - 1);
+  }
+});
+
+test("lost response or ambiguous question requires recovery even if the next inventory looks empty", async () => {
+  for (const at of [1, 2]) {
+    for (const edit of [() => { throw Error("lost reply"); }, d => { d.run_id = run; }, d => { d.id = id; }]) {
+      const events = await refuses(o => editTool(o, at, edit), at, true);
+      assert.equal(events.at(-1), "inventory:empty");
+    }
+  }
+});
+
+test("contradictory structured acceptance cannot hide behind an unsent text question", async () => {
+  for (const at of [1, 2]) {
+    await refuses(o => editTool(o, at, (_data, body) => ({
+      content: [{ type: "text", text: JSON.stringify(body) }],
+      structuredContent: { success: true, data: { accepted: true, id, run_id: run } },
+    })), at, true);
+  }
+});
+
+test("consent refusal or exception clears recovery only after a fresh empty read", async () => {
+  for (const at of [1, 2]) {
+    for (const stop of [() => false, () => { throw Error("consent failed"); }]) {
+      for (const orphan of [false, true]) {
+        const events = await refuses(o => {
+          let asked = 0;
+          o.consent = () => ++asked === at ? stop() : true;
+          if (orphan) editView(o, at + 1, v => { v.repositories = [repo]; });
+        }, at, orphan);
+        assert.equal(events.at(-1), "inventory:empty");
+      }
+    }
   }
 });
 
@@ -193,11 +245,11 @@ test("a pinned run cannot move from live back to deploying", async () => {
 test("reject malformed/error envelopes, replacement, denial and any reprice without committing", async () => {
   for (const result of [{ content: [] }, { content: [{ type: "text", text: "not JSON" }] },
     { isError: true, content: [{ type: "text", text: "{}" }] }]) {
-    await refuses(o => editTool(o, 1, () => result), 1);
+    await refuses(o => editTool(o, 1, () => result), 1, true);
   }
   for (const patch of [{ live: true }, { serving_status: {} }, { app_name: "someone-else" }, { sent: true },
     { file_permission: "confirm_private_copy" }, { price: { ...price, static_site_monthly_usd: null } }]) {
-    await refuses(o => editTool(o, 1, data => { Object.assign(data, patch); }), 1);
+    await refuses(o => editTool(o, 1, data => { Object.assign(data, patch); }), 1, true);
   }
   for (const permission of ["confirm_upload", "confirm_private_copy"]) {
     await refuses(o => { o.consent = q => q.permission !== permission; }, permission === "confirm_upload" ? 1 : 2);
@@ -350,7 +402,7 @@ test("timeout while deploying starts a separate cleanup budget; billing, remaini
 
 test("even uncooperative adapters time out and get an abort signal", async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  for (const at of [3, 4, 5]) {
+  for (const at of [1, 2, 3, 4, 5, 6]) {
     const { options, calls } = fixture();
     let signal, entered;
     const started = new Promise(resolve => { entered = resolve; });
@@ -366,7 +418,7 @@ test("even uncooperative adapters time out and get an abort signal", async t => 
     assert.equal(signal.aborted, true);
     assert.equal(result.ok, false);
     assert.equal(result.recoveryRequired, at !== 4);
-    assert.equal(calls.filter(c => c.name === "varity_delete_deployment").length, at === 3 ? 0 : 1);
+    assert.equal(calls.filter(c => c.name === "varity_delete_deployment").length, at <= 3 ? 0 : 1);
   }
 });
 

@@ -35,9 +35,8 @@ function budget(clock, duration) {
 
 function question({ data, message }, app, permission) {
   requireProof(data.confirmation_required === true && data.sent === false && data.app_name === app &&
-    data.live === false && data.file_permission === permission && !("serving_status" in data) &&
-    !("accepted" in data) && !("update" in data) && !("confirm_replace" in data) &&
-    !message.includes("confirm_replace"));
+    data.live === false && data.file_permission === permission && !message.includes("confirm_replace") &&
+    Object.keys(data).every(key => ["confirmation_required", "sent", "app_name", "live", "file_permission", "price"].includes(key)));
   const p = data.price;
   requireProof(text(p.smallest_plan) && text(p.largest_plan) && amount(p.app_monthly_max_usd) &&
     amount(p.largest_plan_monthly_max_usd) && p.largest_plan_monthly_max_usd >= p.app_monthly_max_usd &&
@@ -165,6 +164,7 @@ export async function runJourney(options) {
       requireProof((result.isError === undefined || result.isError === false) && Array.isArray(result.content) &&
         result.content.length === 1 && result.content[0].type === "text" && typeof result.content[0].text === "string");
       const body = JSON.parse(result.content[0].text);
+      requireProof(result.structuredContent === undefined || isDeepStrictEqual(result.structuredContent, body));
       requireProof(body.success === true && !("error" in body) && text(body.message) &&
         body.data && typeof body.data === "object" && !Array.isArray(body.data));
       return body;
@@ -181,30 +181,34 @@ export async function runJourney(options) {
       return d;
     };
 
+    const deploy = args => {
+      // Even a call expected to ask a question can commit or lose its reply.
+      pending = true;
+      return tool("varity_deploy", args);
+    };
+    const ask = async (args, permission, priorPrice) => {
+      const request = question(await deploy(args), app, permission);
+      try {
+        if (priorPrice) requireProof(isDeepStrictEqual(priorPrice, request.price));
+        requireProof(await wait(signal => options.consent(structuredClone(request), signal), 120_000) === true);
+        return request.price;
+      } finally {
+        // Only a validated sent:false AND fresh absence clear this call.
+        await empty();
+        pending = false;
+      }
+    };
+
     await empty();
     const args = { app_name: app, path, source: "upload" };
     stage = "upload";
-    const upload = question(await tool("varity_deploy", args), app, "confirm_upload");
-    const p = upload.price;
-    requireProof(await wait(signal => options.consent(structuredClone(upload), signal), 120_000) === true);
-    await empty();
+    const p = await ask(args, "confirm_upload");
     const agreed = { ...args, confirm: true, confirm_upload: true, agreed_monthly_max_usd: p.largest_plan_monthly_max_usd,
       agreed_smallest_plan_usd: p.app_monthly_max_usd, agreed_static_site_usd: p.static_site_monthly_usd };
-    pending = true;
-    const second = await tool("varity_deploy", agreed);
     stage = "retention";
-    const retention = question(second, app, "confirm_private_copy");
-    try {
-      requireProof(isDeepStrictEqual(p, retention.price));
-      requireProof(await wait(signal => options.consent(retention, signal), 120_000) === true);
-    } finally {
-      // Even on refusal, sent:false alone cannot rule out an orphan.
-      await empty();
-      pending = false;
-    }
+    await ask(agreed, "confirm_private_copy", p);
     stage = "create";
-    pending = true;
-    const { data } = await tool("varity_deploy", { ...agreed, confirm_private_copy: true });
+    const { data } = await deploy({ ...agreed, confirm_private_copy: true });
     requireProof(data.accepted === true && data.app_name === app && uuid(data.id) && uuid(data.run_id) &&
       data.id !== data.run_id && data.source === "varity_private_repository" &&
       !("update" in data) && !("confirmation_required" in data));
