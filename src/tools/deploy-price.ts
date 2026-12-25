@@ -88,8 +88,8 @@ export async function readDeployPrice(image: boolean, volumeGb: number | undefin
  * when it cannot be read. The storage of a database the app already has is
  * added at its served price.
  */
-async function readLargestPlan(app: PublicDeployment, addedGb: number, code: boolean): Promise<LargestPlan> {
-  const largest = await readLargest(addedGb, code);
+async function readLargestPlan(app: PublicDeployment, addedGb: number): Promise<LargestPlan> {
+  const largest = await readLargest(addedGb, false);
   const attachedGb = app.billing?.persistentStorageGb === undefined ? 0 : app.billing.persistentStorageGb;
   if (typeof attachedGb !== "number" || !Number.isSafeInteger(attachedGb) || attachedGb < 0) throw new Error("Invalid storage quantity");
   const rate = attachedGb > 0 ? positiveE8(app.billing?.storageUsdPerGbMonthE8) : 0;
@@ -226,17 +226,25 @@ function positiveE8(value: unknown): number | null {
 }
 
 /** What a live app pays now: 0 when it is free on this account, null when no monthly price is served. */
-export function servedMonthly(billing: Billing): number | null {
+function fixedMonthly(billing: Billing): number | null {
   const monthly = billing?.fixed_monthly_cost_usd;
-  if (billing?.billing_basis === "free_allowance") return 0;
   return typeof monthly === "number" && Number.isFinite(monthly) && monthly >= 0 ? monthly : null;
+}
+
+export function servedMonthly(billing: Billing): number | null {
+  return billing?.billing_basis === "free_allowance" ? 0 : fixedMonthly(billing);
+}
+
+// The static rank already accounts for free slots. A missing rank is not a free site.
+function currentMonthly(app: PublicDeployment): number | null {
+  return app.runtime === "static" ? fixedMonthly(app.billing) : servedMonthly(app.billing);
 }
 
 /**
  * What a live app pays after its next start on the same plan. The gateway locks
  * a price at each start (routes/domains.ts `managedCloudPricingStamp`) and
- * serves today's plan and storage prices beside the locked one; an app without
- * them (a static site, a legacy record) keeps the price it has. `addedGb`: the
+ * serves today's plan and storage prices beside the locked one. Only legacy
+ * records may omit them. Static sites have no server plan. `addedGb`: the
  * storage this deploy adds; with it the free app is no plain Starter app any
  * more and costs its price (billing-meter free-app-claims.ts).
  */
@@ -292,7 +300,10 @@ export interface RestartTerms { asks: boolean; text: string; prices: AskedPrice[
 export function restartTerms(name: string, app: PublicDeployment, agreed: number | undefined, settingsChange = false): RestartTerms | ReturnType<typeof errorResponse> {
   const refusal = ownVolumeRefusal(name, app, `Tell the user. ${name} stays as it is; a change needs a separate app with another name.`);
   if (refusal) return refusal;
-  const [now, next, state] = [servedMonthly(app.billing), nextMonthly(app.billing), app.billing?.state];
+  const now = currentMonthly(app);
+  // A static restart reaches the gateway's unsupported-restart response, not a plan change.
+  const next = app.runtime === "static" ? now : nextMonthly(app.billing);
+  const state = app.billing?.state;
   if (now === null || next === null) return notRead(`the price of ${name}`, name, false);
   if (state !== "active" && state !== "stopped") return notRead(`whether ${name} is billed right now`, name, false);
   const newPrice = state === "stopped" || next !== now;
@@ -340,17 +351,26 @@ export async function replaceQuestion(
   const refusal = ownVolumeRefusal(appName, app, `Pass a different ${nameArgument} to deploy a separate app; ${appName} and its data stay as they are.`);
   if (refusal) return refusal;
   const addedGb = consent.volumeGb ?? 0;
-  const [now, next] = [servedMonthly(app.billing), template ? template.monthlyUsd : nextMonthly(app.billing, addedGb)];
+  const server = app.runtime !== "static";
+  const now = currentMonthly(app);
+  // An existing static slot keeps its rank, not the quote for one more site.
+  // Its null server components cannot price a new volume or an image.
+  const staticCode = !server && !template && !consent.image;
+  let next = template ? template.monthlyUsd : (server || addedGb ? nextMonthly(app.billing, addedGb) : now);
   if (now === null || next === null) {
     return noPrice("app", tool, ` If the price is still not there, update ${appName} in the Varity dashboard (${INFRASTRUCTURE.DASHBOARD}), or pass a different ${nameArgument} to deploy a separate app.`);
   }
   // An update of an app with a database keeps its plan and its services, and no update of a running
   // server can add a database: the platform refuses both (`in_place_resources_changed`).
-  const server = app.runtime !== "static";
   const database = Boolean(storedData(app)?.names.length);
   let largest: LargestPlan | undefined;
   try {
-    if (!template && !database) largest = await readLargestPlan(app, addedGb, !consent.image && !server);
+    if (!template && !server) {
+      if (consent.image) next = maximum(await getPublicProfilePricing("web-app", { persistent_gb: addedGb }));
+      largest = await readLargest(addedGb, !consent.image);
+    } else if (!template && !database) {
+      largest = await readLargestPlan(app, addedGb);
+    }
   } catch (err) {
     return priceRefusal(err);
   }
@@ -360,11 +380,14 @@ export async function replaceQuestion(
     tool, argument: "confirm_replace", confirm: consent.confirmReplace, yes: "Yes, replace the existing app",
     question: [
       `Replace the existing app ${appName} at ${app.public_url ?? app.url ?? "its current address"} with ${template?.label ?? "the new code"}?`,
-      visitors(app), priceChange(app.billing, now, next), databaseStorage("If the new code uses", largest?.database),
+      visitors(app), staticCode && "As a static site:", priceChange(app.billing, now, next),
+      staticCode && "If the new code needs a server, its plan determines the price and hold.",
+      databaseStorage("If the new code uses", largest?.database),
       larger && `If the new code needs a larger plan, the price and the hold go up to at most ${usd(larger.monthly_max_usd)}/month (${larger.name})${included(larger.database)}.`,
       largest && server && !consent.image && "If the new code needs a database this app does not have, the update fails and " +
         `${app.billing?.state === "stopped" ? "the app stays as it is" : "the current version stays in place"}. Deploy it under a new name instead.`,
-      replaceData(app), restartHold(app.billing, next), `Serving: ${servingLabel(proof)}.`,
+      replaceData(app), staticCode && larger ? holds(`up to ${usd(larger.monthly_max_usd)} for a server`) : restartHold(app.billing, next),
+      `Serving: ${servingLabel(proof)}.`,
     ].filter(Boolean).join(" "),
     prices: [
       { amount: next, agreed: consent.agreedMonthlyUsd, argument: "agreed_monthly_max_usd" },

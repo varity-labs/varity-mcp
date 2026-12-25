@@ -221,10 +221,11 @@ or release state.
 - The price comes from the API each time. A new app reads `GET /api/pricing`
   (`src/tools/deploy-price.ts`: smallest and largest plan with the asked
   storage, for code also the account's static-site price; the largest then
-  includes the storage of an added database); the accepted answer returns it as `price`. `confirm_replace: true` agrees only to replace a live
-  app, by a deploy or a template; it needs the new version's price as
-  `agreed_monthly_max_usd` (0 when free) and, for code, that of a larger plan
-  unless it has a database (`agreed_largest_plan_usd`). An unserved price answers `PRICE_UNAVAILABLE`. An app that never
+  includes added database storage); acceptance returns `price`.
+  `confirm_replace: true` needs `agreed_monthly_max_usd` (0 when free)
+  and any higher ceiling (`agreed_largest_plan_usd`). Code replacing a
+  static site uses its ranked rate and a separate server ceiling, not
+  the next site's price. An unserved price answers `PRICE_UNAVAILABLE`. An app that never
   went live (`durable_only`) is asked about as a new app after a failed first
   deploy; during one the answer is `DEPLOY_IN_PROGRESS`. A template uses its
   catalog `pricing.monthlyUsd`, and one question covers it and the `.env` names.

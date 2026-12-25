@@ -207,6 +207,84 @@ const REPO = { repo_url: "https://github.com/acme/app", app_name: "acme-app" };
 const demo = (monthlyUsd) => ({ "GET /api/templates/demo": [200, { template: { id: "demo", name: "Demo", requiredEnv: [], pricing: { monthlyUsd } } }] });
 const DEMO = { template: "demo", name: "acme-app" };
 
+// Gateway public-api.ts: a ranked static rate has no server-plan components.
+const ranked = fixed_monthly_cost_usd => ({
+  billing_basis: fixed_monthly_cost_usd === 0 ? "free_allowance" : "paid", active_seconds_this_month: 100,
+  state: "active", basis: null, priceVersion: null, monthlyBaseUsdE8: null,
+  persistentStorageGb: null, storageUsdPerGbMonthE8: null, monthlyStorageUsdE8: null,
+  monthlyTotalUsdE8: null, fixed_monthly_cost_usd, accrued_this_month_usd: 0, currency: "USD",
+});
+const siteRoutes = rate => ({
+  ...priced(7, 56, 9), [APP]: live(ranked(rate), { runtime: "static", resource_profile: null }),
+});
+for (const rate of [0, 1]) {
+  test(`R7 static: replace a $${rate} site only at its rank and the quoted server ceiling`, async () => {
+    const routes = siteRoutes(rate);
+    const first = await call("varity_deploy", REPO, routes);
+    assert.deepEqual(first.sent, []);
+    assert.equal(first.out.data?.confirmation_required, true, first.text);
+    assert.equal(first.out.data.price.monthly_max_usd, rate);
+    assert.equal(first.out.data.price.largest_plan_monthly_max_usd, 56.47);
+    assert.match(first.text, rate ? /\$1\.00\/month/ : /free on this account/);
+    assert.match(first.text, /server.*\$56\.47\/month.*database storage included/);
+    assert.doesNotMatch(first.text, /\$9\.00|nothing is held/);
+    const args = { ...REPO, confirm_replace: true, agreed_monthly_max_usd: rate };
+    const agreed = { ...args, agreed_largest_plan_usd: 56.47 };
+    for (const stale of [args, { ...agreed, agreed_monthly_max_usd: 1 - rate }, { ...agreed, agreed_largest_plan_usd: 56 }]) {
+      assert.deepEqual((await call("varity_deploy", stale, routes)).sent, []);
+    }
+    for (const dialog of [YES, undefined]) {
+      const result = await call("varity_deploy", dialog ? REPO : agreed, routes, { dialog });
+      assert.equal(result.asked.length, dialog ? 1 : 0);
+      assert.deepEqual(result.sent, ["POST /api/deployments"]);
+    }
+    const changed = await call("varity_deploy", REPO, routes, { dialog(count, current) {
+      Object.assign(current, priced(7, 99));
+      return count === 1 ? YES : { action: "decline" };
+    } });
+    assert.match(changed.asked[1], /\$99\.47/);
+    assert.deepEqual(changed.sent, []);
+  });
+}
+
+test("R7 static: an image uses server quotes, a template uses its catalog price, and storage is not inferred", async () => {
+  const image = { image: "ghcr.io/acme/app:1", app_name: "acme-app" };
+  for (const dialog of [YES, undefined]) {
+    const routes = { ...siteRoutes(0), ...demo(20) };
+    const result = await call("varity_deploy", { ...image, confirm_replace: true, agreed_monthly_max_usd: 7, agreed_largest_plan_usd: 56 }, routes, { dialog });
+    assert.deepEqual(result.sent, ["POST /api/deployments"]);
+    const template = await call("varity_deploy_template", { ...DEMO, confirm_replace: true, agreed_monthly_max_usd: 20 }, routes, { dialog });
+    assert.deepEqual(template.sent, ["POST /api/templates/demo/deploy"]);
+    const volume = await call("varity_deploy", { ...REPO, volume_size: 10, volume_path: "/data" }, routes, { dialog });
+    assert.deepEqual([volume.asked, volume.sent], [[], []]);
+    assert.equal(volume.out.error.code, "PRICE_UNAVAILABLE");
+  }
+});
+
+test("R7 static: unknown dynamic components, missing rank or missing uplift never authorize replacement", async () => {
+  for (const routes of [
+    { ...siteRoutes(1), [APP]: live(ranked(1)) },
+    { ...siteRoutes(1), [APP]: live({ ...ranked(1), monthlyTotalUsdE8: "700000000" }) },
+    { ...siteRoutes(0), [APP]: live({ ...ranked(0), fixed_monthly_cost_usd: null }, { runtime: "static" }) },
+    siteRoutes(null), siteRoutes(-1), { [APP]: siteRoutes(1)[APP], "GET /api/pricing": [503, { code: "unavailable" }] },
+  ]) {
+    for (const dialog of [YES, undefined]) {
+      const result = await call("varity_deploy", { ...REPO, confirm_replace: true, agreed_monthly_max_usd: 1, agreed_largest_plan_usd: 56.47 }, routes, { dialog });
+      assert.deepEqual([result.asked, result.sent], [[], []]);
+      assert.equal(result.out.error.code, "PRICE_UNAVAILABLE");
+    }
+  }
+});
+
+test("R7 static: a restart reports the gateway remedy, not a missing server price", async () => {
+  const result = await call("varity_redeploy", { name: "acme-app" }, {
+    ...siteRoutes(0),
+    "POST /api/deployments/acme-app/redeploy": () => [409, { code: "restart_unavailable", message: "No restart." }],
+  });
+  assert.equal(result.out.error.code, "restart_unavailable");
+  assert.match(result.out.error.suggestion, /varity_deploy again with the same app_name/);
+});
+
 test("R7b: a second template call must agree to the exact setting names, including replacements", async () => {
   for (const [tool, input] of [["varity_deploy_template", DEMO], ["varity_deploy_agent", { agent: "demo", name: "acme-app" }]]) {
     for (const replace of [false, true]) {
