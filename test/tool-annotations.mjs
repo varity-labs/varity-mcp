@@ -19,6 +19,7 @@ const EXPECTED = {
   varity_doctor: READ,
   varity_deploy_status: READ,
   varity_deploy_logs: READ,
+  varity_deployment_metrics: READ,
   varity_machines_list: READ,
   varity_list_templates: READ,
   varity_template_info: READ,
@@ -48,7 +49,7 @@ const EXPECTED = {
   varity_domain_remove: [false, true, true, true],
 };
 
-test("tools/list annotations equal the binding §2a table for all 30 tools", async () => {
+test("tools/list annotations equal the binding §2a table for all 31 tools", async () => {
   const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();
   await createVarityServer().connect(serverSide);
   const client = new Client({ name: "annotation-audit", version: "1" });
@@ -56,7 +57,7 @@ test("tools/list annotations equal the binding §2a table for all 30 tools", asy
   const { tools } = await client.listTools();
   await client.close();
 
-  assert.equal(tools.length, 30);
+  assert.equal(tools.length, 31);
   const actual = Object.fromEntries(tools.map((tool) => {
     const a = tool.annotations ?? {};
     return [tool.name, [a.readOnlyHint, a.destructiveHint, a.idempotentHint, a.openWorldHint]];

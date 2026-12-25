@@ -83,7 +83,7 @@ export interface VarityServerOptions {
    * always passes its grant-bound key here.
    */
   credentialProvider?: CredentialProvider;
-  /** `"local"` (default): the stdio surface. `"remote"`: the hosted 12-tool surface. */
+  /** `"local"` (default): the stdio surface. `"remote"`: the hosted surface (`toolsets/remote.ts`). */
   toolset?: "local" | "remote";
 }
 

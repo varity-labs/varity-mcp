@@ -9,6 +9,7 @@ import { registerDeployTool } from "../tools/deploy.js";
 import { localDeploySource } from "../tools/deploy-local-source.js";
 import { registerDeployStatusTool } from "../tools/deploy-status.js";
 import { registerDeployLogsTool } from "../tools/deploy-logs.js";
+import { registerDeploymentMetricsTool } from "../tools/deployment-metrics.js";
 import { registerDoctorTool } from "../tools/doctor.js";
 import { registerInstallDepsTool } from "../tools/install-deps.js";
 import { registerBuildTool } from "../tools/build.js";
@@ -30,7 +31,7 @@ import { registerMachinesTools } from "../tools/machines.js";
  *
  *   - Discovery: search-docs, cost-calculator, doctor
  *   - Setup: install-deps, build, login, logout
- *   - Deploy own code: deploy, deploy-status, deploy-logs, delete-deployment
+ *   - Deploy own code: deploy, deploy-status, deploy-logs, deployment-metrics, delete-deployment
  *   - Operate: set-env (values from the project's .env, restarts the app); custom domain add/verify/remove; redeploy (restart of the last successful release at its saved commit)
  *   - CPU and GPU VMs: machines-list, machines-create (caller's SSH public key), machines-delete (waits for billing stop)
  *   - Deploy certified templates: list-templates, template-info, deploy-template
@@ -63,6 +64,7 @@ export function registerLocalToolset(server: McpServer): void {
   registerDeployTool(server, localDeploySource);
   registerDeployStatusTool(server);
   registerDeployLogsTool(server);
+  registerDeploymentMetricsTool(server);
   registerDeleteDeploymentTool(server);
   registerSetEnvTool(server);
   registerDomainTools(server);
