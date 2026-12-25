@@ -40,9 +40,10 @@ export function registerDeploymentMetricsTool(server: McpServer): void {
         "with each attached database on its own under services. " +
         "Use this when a developer asks how much an app uses, how busy it is, or whether it is near its limits. " +
         "Values are the API's own; names carry the unit (bytes, seconds, ms, cores, percent). " +
-        "totals add up all measured runs of the app, not only the window; a run that was not measured adds nothing, and databases are left out. Each run covers its own whole life, " +
+        "totals add up all measured runs of the app, not only the window; a run that was not measured adds nothing, and databases are left out. " +
+        "mem_peak_bytes in totals is the highest of any measured run, not a sum. runs holds the newest 100, each over its whole life, " +
         "and a database's network counts since that database last started. " +
-        "null means not measured, never zero: say so and give the signal's reason.",
+        "null means there is no value, never zero: say so and give the signal's reason when it has one.",
       inputSchema: {
         deployment: deploymentRef().describe("The deployment id or app name to read metrics for."),
         window: z.enum(WINDOWS).optional().describe("How far back the points over time go (default: 24h). It limits only the points over time, not totals, runs or services."),
