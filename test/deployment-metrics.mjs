@@ -155,7 +155,8 @@ test("the tool says which numbers the window limits, and that totals and databas
   const tool = (await client.listTools()).tools.find(({ name }) => name === "varity_deployment_metrics");
   await client.close();
   assert.match(tool.description, /GPU/);
-  assert.match(tool.description, /totals cover the app's whole life, not the window, and leave its databases out/);
+  assert.match(tool.description, /bytes, seconds, ms, cores, percent/);
+  assert.match(tool.description, /totals add up all measured runs of the app, not only the window; a run that was not measured adds nothing, and databases are left out/);
   assert.match(tool.description, /database's network counts since that database last started/);
   assert.match(tool.inputSchema.properties.window.description, /limits only the points over time/);
 });
