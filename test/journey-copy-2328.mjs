@@ -18,7 +18,7 @@ delete process.env.VARITY_API_KEY;
 const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
 const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
 const { createVarityServer } = await import("../dist/server.js");
-const { DEPLOY_PRICE } = await import("./fixtures/priced-deploy.mjs");
+const { DEPLOY_PRICE, withAgreement } = await import("./fixtures/priced-deploy.mjs");
 const { deployingProgress, plainDuration } = await import("../dist/tools/deploy-status.js");
 
 async function call(name, args, routes, calls = []) {
@@ -34,7 +34,7 @@ async function call(name, args, routes, calls = []) {
     return { ok: status >= 200 && status < 300, status, json: async () => body };
   };
   try {
-    return JSON.parse((await client.callTool({ name, arguments: name === "varity_deploy" ? { confirm: true, ...args } : args })).content[0].text);
+    return JSON.parse((await client.callTool({ name, arguments: withAgreement(name, args) })).content[0].text);
   } finally {
     globalThis.fetch = original;
     await client.close();
@@ -96,7 +96,7 @@ test("J-17: the estimate is in plain words; the served note stays exact in data"
     "/api/pricing": [200, { profile: "web-app", currency: "USD", monthly_max_usd: 7, billing_model: "reserved_monthly_max_prorated", billing_note: note, mode: "dynamic" }],
   });
   assert.equal(out.message,
-    "web-app: up to $7.00/month (monthly maximum, USD). It is charged only for the time it runs, and never more than that in a month.");
+    "web-app: up to $7.00/month (monthly maximum, USD). You pay only for the time it runs, but a paid app that is deleted costs at least $0.01 in total, and never more than that price in a month.");
   assert.doesNotMatch(out.message, /pricing interface|reserved deployment|prorated/);
   assert.equal(out.data.billing_note, note);
 });

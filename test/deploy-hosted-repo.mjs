@@ -25,7 +25,7 @@ delete process.env.VARITY_API_KEY;
 const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
 const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
 const { createVarityServer } = await import("../dist/server.js");
-const { DEPLOY_PRICE, PRICE_READ, withoutPriceReads } = await import("./fixtures/priced-deploy.mjs");
+const { AGREED, DEPLOY_PRICE, PRICE_READ, withoutPriceReads } = await import("./fixtures/priced-deploy.mjs");
 
 const CHAT_AND_BUILD = "https://developer.store.varity.so/dashboard/ai-gateway?tab=chat&mode=build";
 const SOURCES = "POST /api/deployments/sources";
@@ -97,7 +97,7 @@ async function uploadOffClient() {
   try {
     const stub = stubGateway({ [SOURCES]: [UPLOAD_OFF], "GET /api/deployments/my-site": [NO_APP] });
     try {
-      await client.callTool({ name: "varity_deploy", arguments: { path: dir, confirm: true } });
+      await client.callTool({ name: "varity_deploy", arguments: { path: dir, ...AGREED } });
     } finally {
       stub.restore();
     }
@@ -111,7 +111,7 @@ async function deploy(args, routes, { client: shared, clock, uploadOff } = {}) {
   const client = shared ?? (uploadOff ? await uploadOffClient() : await connect());
   const stub = stubGateway(routes, { clock });
   try {
-    const result = await client.callTool({ name: "varity_deploy", arguments: { confirm: true, ...args } });
+    const result = await client.callTool({ name: "varity_deploy", arguments: { ...AGREED, ...args } });
     return { isError: Boolean(result.isError), out: JSON.parse(result.content[0].text), calls: stub.calls };
   } finally {
     stub.restore();

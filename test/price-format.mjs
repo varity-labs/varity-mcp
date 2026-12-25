@@ -50,7 +50,8 @@ test("template deploy acceptance repeats the monthly maximum", async () => {
     "GET /api/templates/demo": [200, { template: TEMPLATE }],
     "POST /api/templates/demo/deploy": [202, { id: "d-1", run_id: RUN_ID }],
     [`GET /api/deployments/runs/${RUN_ID}`]: [200, { public_status: "deploying" }],
-  }, "varity_deploy_template", { template: "demo", confirm: true });
+    "GET /api/deployments/my-demo": [404, { code: "deployment_not_found" }],
+  }, "varity_deploy_template", { template: "demo", name: "my-demo", confirm: true, agreed_monthly_max_usd: 29.6 });
   assert.match(out.message, /up to \$29\.60\/month \(monthly maximum, USD\)/);
 });
 
@@ -68,7 +69,7 @@ test("machine create shows the quoted hourly price with two decimals", async () 
     "POST /api/pricing/machine-quote": [200, { quote_token: "aq1.token-abcdefgh", hourly_usd: 0.05, authorization_usd: 5 }],
     "POST /api/machines": [202, { machine_id: "m-1", operation: {} }],
   }, "varity_machines_create", {
-    name: "vm", profile_id: "mp-0123456789abcdef01234567", os_image: "os-ubuntu-24-04-0123456789ab", ssh_public_key: "ssh-ed25519 AAAA", confirm: true,
+    name: "vm", profile_id: "mp-0123456789abcdef01234567", os_image: "os-ubuntu-24-04-0123456789ab", ssh_public_key: "ssh-ed25519 AAAA", confirm: true, agreed_hourly_usd: 0.05, agreed_hold_usd: 5,
   });
   assert.match(out.message, /\$0\.05\/hour \(USD\)/);
 });

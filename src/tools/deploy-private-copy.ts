@@ -105,7 +105,7 @@ const TOO_LARGE_ACTION =
   "or deploy a prebuilt container image (image argument).";
 const MB = 1_000_000;
 
-type ToolResult = ReturnType<typeof errorResponse> | ReturnType<typeof successResponse>;
+export type ToolResult = ReturnType<typeof errorResponse> | ReturnType<typeof successResponse>;
 
 /** UTF-8 when the bytes round-trip and hold no NUL; otherwise base64 of the exact bytes. */
 function encode(path: string, data: Buffer): HostedChangeFile & { bytes: number } {

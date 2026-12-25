@@ -1,18 +1,14 @@
-import { ownVolumeRefusal, servingStatus, servingLabel } from "../utils/serving-status.js";
+import { servingStatus, servingLabel } from "../utils/serving-status.js";
 import { z } from "zod";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { errorResponse, successResponse } from "../utils/responses.js";
 import { getDeployment, updateDeploymentEnv, VarityPublicApiError } from "../utils/public-api.js";
 import { INFRASTRUCTURE } from "../utils/endpoints.js";
 import { withoutValues } from "../utils/redact.js";
-import { confirmSend, ENV_KEY, projectEnvReader } from "./env-file.js";
+import { sendQuestion, ENV_KEY, projectEnvReader } from "./env-file.js";
 import { deploymentRef } from "../utils/deployment-ref.js";
-import { restartHold } from "./deploy-price.js";
-
-/** Said before and after every env change: it restarts the app (V9-1/V9-3), and what that holds from the balance. */
-export function restartNote(billing: Record<string, unknown> | null | undefined): string {
-  return `Your app restarts to use the new settings. ${restartHold(billing)}`;
-}
+import { readAppToRestart, restartTerms } from "./deploy-price.js";
+import { agreedRestartInput, askBeforePaying, type Asked } from "../utils/ask-user.js";
 
 /**
  * `varity_set_env` (stdio only): reads the named settings from the project's
@@ -24,14 +20,14 @@ export function restartNote(billing: Record<string, unknown> | null | undefined)
  * deployment's status instead, because a resend is a second restart.
  */
 export async function setEnv(
-  server: McpServer, deployment: string, projectPath: string, envFile: string, keys: string[], confirm: boolean | undefined
+  server: McpServer, deployment: string, projectPath: string, envFile: string, keys: string[], confirm: boolean | undefined, agreedUsd?: number
 ) {
-  // Read the app first (J-19): a static site has no settings, so nothing is asked or sent.
-  let note = restartNote(null);
-  try {
-    const app = await getDeployment(deployment);
-    if (app.own_volume === true) return ownVolumeRefusal();
-    note = restartNote(app.billing);
+  // Said before and after the change: it restarts the app (V9-1/V9-3), what visitors notice, a new price, and what it holds from the balance.
+  let note = "";
+  const question = async (): Promise<Asked> => {
+    // Read the app first (J-19): a static site has no settings, so nothing is asked or sent.
+    const app = await readAppToRestart(deployment);
+    if ("content" in app) return app;
     if (app.runtime === "static") {
       return errorResponse(
         "STATIC_SITE_HAS_NO_SETTINGS",
@@ -39,17 +35,14 @@ export async function setEnv(
         "Tell the user plainly. If the site needs a secret at build time, it cannot hold one safely as a static site; it would need to run as an app with a server."
       );
     }
-  } catch (err) {
-    if (err instanceof VarityPublicApiError && err.status === 404) {
-      return errorResponse(
-        "DEPLOYMENT_NOT_FOUND",
-        `No deployment found with name "${deployment}". Nothing was changed.`,
-        `Check the exact name with varity_deploy_status or at ${INFRASTRUCTURE.DASHBOARD}.`
-      );
-    }
-    // Any other read failure: the send path below still refuses safely.
-  }
-  const read = await projectEnvReader(server)(projectPath, envFile, keys, () => confirmSend(server, keys, deployment, confirm, note));
+    const terms = restartTerms(deployment, app, agreedUsd, true);
+    if ("content" in terms) return terms;
+    note = `Your app restarts to use the new settings. ${terms.text}`;
+    return sendQuestion(keys, deployment, confirm, note, terms.prices);
+  };
+  const first = await question();
+  if (first && "content" in first) return first;
+  const read = await projectEnvReader(server)(projectPath, envFile, keys, () => askBeforePaying(server, first, question));
   if (!read.ok) return read.response;
   return withoutValues(await sendEnv(deployment, read.env, keys, note), Object.values(read.env));
 }
@@ -123,9 +116,9 @@ export function registerSetEnvTool(server: McpServer): void {
         "Set environment variables (settings such as API keys) on a deployed app from the project's own .env file. " +
         "Pass the app, the project folder and the setting NAMES; the values are read from the file on this computer and " +
         "never go through chat. Never ask the user to type a value into chat: ask them to put it in .env. " +
-        "After the change the app restarts. " +
-        "Before anything is sent, the user is asked to confirm the setting names, the restart and the balance hold: the question states the amount Varity holds for the app and when it is released. " +
-        "If the answer is confirmation_required, show the user that question about the names, the restart and the hold, and call again with confirm: true only if they agree. " +
+        "After the change the app restarts and may be away for a short time; an app with an attached database always stops for a short time, and its data is kept. " +
+        "Before anything is sent, the user is asked to confirm the setting names, the restart and the balance hold: the question states the amount Varity holds for the app and when it is released, and the price when the restart changes it or starts billing again. When the app or its price cannot be read, nothing is changed. " +
+        "If the answer is confirmation_required, show the user that question about the names, the restart and the hold, and call again with confirm: true (and the agreed price, if that answer gives one) only if they agree. " +
         "Call it once; do not repeat it on a timeout (check varity_deploy_status instead).",
       inputSchema: {
         deployment: deploymentRef()
@@ -147,9 +140,10 @@ export function registerSetEnvTool(server: McpServer): void {
           .boolean()
           .optional()
           .describe("Set to true only after the user agreed to the setting names, the restart and the balance hold (needed when this editor cannot ask the user itself)."),
+        agreed_monthly_max_usd: agreedRestartInput,
       },
     },
-    async ({ deployment, path, keys, env_file, confirm }) =>
-      setEnv(server, deployment, path, env_file ?? ".env", [...new Set(keys)], confirm)
+    async ({ deployment, path, keys, env_file, confirm, agreed_monthly_max_usd }) =>
+      setEnv(server, deployment, path, env_file ?? ".env", [...new Set(keys)], confirm, agreed_monthly_max_usd)
   );
 }

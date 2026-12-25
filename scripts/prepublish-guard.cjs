@@ -7,7 +7,7 @@
 // run from prepublishOnly so a stray phrase blocks the release instead of
 // reaching users. Greps the BUILT dist/ (what actually ships), not src/.
 "use strict";
-const { execSync } = require("node:child_process");
+const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
 
@@ -62,6 +62,8 @@ console.log("[prepublish-guard] ✅ dist/ is clean (no forbidden positioning con
 // R1 release gate (ARCHITECTURE.md ## Verification): the private copy works only while the
 // gateway's hosted-repository route serves deploy keys. A package whose built text promises it
 // is published only with the live-acceptance receipt committed at acceptance/r1-live.json.
+const { createHash } = require("node:crypto");
+const os = require("node:os");
 const { FLAG, receiptProblem } = require("./r1-receipt.cjs");
 
 const ROOT = path.join(__dirname, "..");
@@ -98,10 +100,30 @@ function promisesPrivateCopy() {
   return fs.existsSync(readme) && PHRASE.test(fs.readFileSync(readme, "utf8").split(CLEANUP).join(""));
 }
 
+/**
+ * The sha256 of the tarball npm publishes from this build. `npm pack` writes the same bytes for
+ * the same files, npm and Node; `--ignore-scripts` keeps it from building again, and the explicit
+ * `--dry-run=false` still writes the file under `npm publish --dry-run`.
+ */
+function packedSha256() {
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), "varity-pack-"));
+  try {
+    const args = ["pack", "--ignore-scripts", "--dry-run=false", "--silent", "--pack-destination", out];
+    const cli = process.env.npm_execpath ?? "";
+    const [command, first] = cli.endsWith("npm-cli.js") ? [process.execPath, [cli]] : ["npm", []];
+    execFileSync(command, [...first, ...args], { cwd: ROOT, stdio: ["ignore", "ignore", "inherit"] });
+    const [tarball] = fs.readdirSync(out);
+    if (!tarball) throw new Error("npm pack wrote no tarball");
+    return createHash("sha256").update(fs.readFileSync(path.join(out, tarball))).digest("hex");
+  } finally {
+    fs.rmSync(out, { recursive: true, force: true });
+  }
+}
+
 function main() {
   if (promisesPrivateCopy()) {
     const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
-    const problem = receiptProblem(ROOT, pkg);
+    const problem = receiptProblem(ROOT, pkg, packedSha256);
     if (problem) {
       console.error(`\n[prepublish-guard] ❌ the package promises the private copy, but ${problem} — publish BLOCKED.`);
       console.error(`Publish only after the gateway serves deploy keys in production (${FLAG}=true) and its live acceptance passed;`);

@@ -1,3 +1,4 @@
+import { RUNNING_TIME } from "./deploy-price.js";
 import { z } from "zod";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { successResponse, errorResponse } from "../utils/responses.js";
@@ -221,7 +222,7 @@ export function registerCostCalculatorTool(server: McpServer): void {
       // ("reserved deployment, prorated"), so the summary says the same thing
       // in plain words (J-17).
       const plainNote = data.billing_model === PRORATED_MONTHLY_MAX
-        ? "It is charged only for the time it runs, and never more than that in a month."
+        ? `You pay ${RUNNING_TIME}, and never more than that price in a month.`
         : summaryNote(data);
       // A new Starter app may be the account's one free app (gateway free-app
       // admission: plan starter). Said only for a plain Starter estimate.

@@ -12,7 +12,7 @@ import {
 } from "../utils/public-api.js";
 import { lifecycleAcceptance } from "../utils/lifecycle-acceptance.js";
 import { INFRASTRUCTURE } from "../utils/endpoints.js";
-import { deploymentRef } from "../utils/deployment-ref.js";
+import { deploymentRef, namedDeployment } from "../utils/deployment-ref.js";
 
 /**
  * `varity_delete_deployment` → `DELETE /api/deployments/:deployment` through
@@ -32,9 +32,16 @@ import { deploymentRef } from "../utils/deployment-ref.js";
  * names a copy `<16 hex owner prefix>-<slug>` (github-authority.ts
  * HOSTED_REPO_NAME) and `varity_deploy` uses the app name as the slug, so the
  * cleanup never depends on the deployment still resolving.
+ *
+ * The gateway keeps the copies list for 60 s on each of its replicas, so a
+ * copy made moments ago can be missing from it (2.3.31 live test: the list was
+ * 40 s old). When the app's own source is such a copy, the list is read again,
+ * and if the copy is still missing the answer says that it was not deleted and
+ * what to do. A copy the Portal made is never listed to a deploy key and looks
+ * the same here, so that answer names both.
  */
 
-type SourceCopy = "deletion_queued" | "not_queued" | null;
+type SourceCopy = "deletion_queued" | "not_queued" | "not_listed" | "source_unread" | null;
 
 const HOSTED_NAME = /^[0-9a-f]{16}-([a-z0-9-]+)$/;
 
@@ -49,31 +56,40 @@ function isDeploymentId(locator: string): boolean {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(locator);
 }
 
-/** Which listed copy belongs to this deployment: by its source URL, or (app known gone) by app name. */
+/** Reads of the copies list for one copy: each may reach a replica whose list is up to 60 s old. */
+const LIST_READS = 4;
+
+/** Which listed copy belongs to this deployment: by its source URL, or (app known gone) by app name; `exists` when it is known to be there. */
 function copyMatcher(
   before: PublicDeployment | null,
   gone: boolean,
   locator: string
-): ((repo: { name: string; full_name: string }) => boolean) | null {
+): { matches: (repo: { name: string; full_name: string }) => boolean; exists: boolean } | null {
   const url = before?.source?.repository_url;
   const match = typeof url === "string" ? /^https:\/\/github\.com\/([^/]+)\/([^/]+?)(?:\.git)?\/?$/i.exec(url) : null;
   if (match) {
     const fullName = `${match[1]}/${match[2]}`.toLowerCase();
-    return (repo) => repo.full_name.toLowerCase() === fullName;
+    // A live app builds from it, so a name in the gateway's own form is a copy that exists, listed or not.
+    return { matches: (repo) => repo.full_name.toLowerCase() === fullName, exists: !gone && HOSTED_NAME.test(match[2]!.toLowerCase()) };
   }
   if (!gone || isDeploymentId(locator)) return null;
   const slug = locator.toLowerCase();
-  return (repo) => HOSTED_NAME.exec(repo.name)?.[1] === slug;
+  return { matches: (repo) => HOSTED_NAME.exec(repo.name)?.[1] === slug, exists: false };
 }
 
 /** Queues the private copy's deletion; null when the deployment has none this key made. */
 async function queueSourceCopyDeletion(before: PublicDeployment | null, gone: boolean, locator: string): Promise<SourceCopy> {
   const belongs = copyMatcher(before, gone, locator);
-  if (!belongs) return null;
+  // Built from a repository that was not served: whether it is a private copy is unknown.
+  if (!belongs) return !gone && before?.source?.type === "repository" && !before.source.repository_url ? "source_unread" : null;
   try {
-    const listing = await listHostedRepositories();
-    const listed = listing.repositories.find(belongs);
-    if (!listed) return listing.truncated ? "not_queued" : null;
+    let listing = await listHostedRepositories();
+    let listed = listing.repositories.find(belongs.matches);
+    for (let read = 1; !listed && belongs.exists && read < LIST_READS; read += 1) {
+      listing = await listHostedRepositories();
+      listed = listing.repositories.find(belongs.matches);
+    }
+    if (!listed) return belongs.exists ? "not_listed" : listing.truncated ? "not_queued" : null;
     if (listed.created_by !== "deploy_key") return null;
     const fullName = listed.full_name.toLowerCase();
     const approvalId = await createDeploymentApproval({
@@ -99,10 +115,23 @@ async function queueSourceCopyDeletion(before: PublicDeployment | null, gone: bo
  * it is a full delete, so it says it also deletes any app now of that name.
  */
 function copySentence(sourceCopy: Exclude<SourceCopy, null>, app: "accepted" | "refused" | "gone", appName: string | null): string {
-  if (sourceCopy === "not_queued") {
-    const name = appName ? `"${appName}"` : "this app's name";
+  const name = appName ? `"${appName}"` : "this app's name";
+  if (sourceCopy === "not_listed") {
     return (
-      `Varity could not queue the deletion of its private source copy; call varity_delete_deployment again with ${name} ` +
+      "Varity keeps this app's source as a private repository, which was not deleted: Varity does not list it for this deploy key right now. " +
+      `If the app was deployed from a folder in the last few minutes, wait a minute and call varity_delete_deployment again with ${name} to delete that copy; ` +
+      `this also deletes any app now named ${name}. A repository made in the Varity dashboard is managed there: ${INFRASTRUCTURE.DASHBOARD}`
+    );
+  }
+  if (sourceCopy === "source_unread") {
+    return (
+      "Varity could not read which repository this app was built from. If it was deployed from a folder, the private copy of that folder may remain: " +
+      `in a minute, call varity_delete_deployment again with ${name} to delete it; this also deletes any app now named ${name}.`
+    );
+  }
+  if (sourceCopy === "not_queued") {
+    return (
+      `Varity could not queue the deletion of its private source copy, so the copy remains. In a minute, call varity_delete_deployment again with ${name} ` +
       `to retry the source cleanup; this also deletes any app now named ${name}.`
     );
   }
@@ -150,13 +179,20 @@ export function registerDeleteDeploymentTool(server: McpServer): void {
         `Use varity_deploy_status or list deployments at ${INFRASTRUCTURE.DASHBOARD} to confirm the deployment first if the developer is unsure.`,
       inputSchema: {
         deployment: deploymentRef()
+          .optional()
           .describe(
             "The deployment id or app name (the slug in https://varity.app/<name>/), " +
-              "including a deployment that failed before it got a URL. Example: 'worker-bot'."
+              "including a deployment that failed before it got a URL. Required, here or as deployment_id. Example: 'worker-bot'."
           ),
+        deployment_id: deploymentRef().optional().describe("Same as deployment; pass one of them."),
       },
     },
-    async ({ deployment }) => {
+    async ({ deployment: byName, deployment_id: byId }) => {
+      const deployment = namedDeployment(byName, byId);
+      if (typeof deployment === "object") return deployment;
+      if (!deployment) {
+        return errorResponse("INVALID_INPUT", "No deployment was named, so nothing was deleted.", "Pass deployment: the id or app name to delete.");
+      }
       // Best effort: only an app that ever had a URL can serve cached content after delete.
       let hadUrl = true;
       let before: PublicDeployment | null = null;

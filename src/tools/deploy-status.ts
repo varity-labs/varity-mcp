@@ -14,7 +14,7 @@ import {
 } from "../utils/public-api.js";
 import { redactPublicText } from "../utils/redact.js";
 import { usd } from "../utils/money.js";
-import { deploymentRef } from "../utils/deployment-ref.js";
+import { deploymentRef, namedDeployment } from "../utils/deployment-ref.js";
 
 interface DeploymentRecord {
   /** The canonical id: the durable operation id `varity_deploy` returned, stable for the whole life. */
@@ -371,8 +371,9 @@ export function registerDeployStatusTool(server: McpServer, options: { probe: bo
         deployment_id: deploymentRef()
           .optional()
           .describe(
-            "Specific deployment ID to check (optional, omit to list recent)"
+            "The deployment id or app name to check (optional, omit to list recent)"
           ),
+        deployment: deploymentRef().optional().describe("Same as deployment_id; pass one of them."),
         path: z
           .string()
           .optional()
@@ -392,7 +393,9 @@ export function registerDeployStatusTool(server: McpServer, options: { probe: bo
       },
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     },
-    async ({ deployment_id, path, limit }) => {
+    async ({ deployment_id: byId, deployment: byName, path, limit }) => {
+      const deployment_id = namedDeployment(byName, byId);
+      if (typeof deployment_id === "object") return deployment_id;
       try {
         if (deployment_id) {
           const deployment = normalizeDeployment(await getDeployment(deployment_id));

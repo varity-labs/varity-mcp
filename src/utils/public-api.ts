@@ -309,8 +309,8 @@ export interface PublicDeployment {
   /** `registry_durable`, `durable_only` (never went live) or `registry_legacy` (public-deployment-view.ts). */
   membership?: string;
   deleted_at?: string | null;
-  /** What the active release serves: a repository URL for a repository deploy. */
-  source?: { type?: string; repository_url?: string } | null;
+  source?: { type?: string; repository_url?: string } | null; // what the active release serves: a repository URL for a repository deploy
+  resource_profile?: { persistent_storage_gb?: number | null; attached_resources?: Array<{ service?: string; size_gb?: number }> } | null; // null when unknown; `size_gb` above 0 is a database that keeps data
 }
 
 export interface PublicLogLine {
@@ -913,7 +913,7 @@ export async function deleteMachine(
  */
 export async function getPublicProfilePricing(
   profile: string | undefined,
-  options: { persistent_gb?: number; preset?: string } = {}
+  options: { persistent_gb?: number; preset?: string; services?: string } = {}
 ): Promise<Record<string, unknown>> {
   const query = new URLSearchParams();
   for (const [name, value] of Object.entries({ profile, ...options })) if (value) query.set(name, String(value));
