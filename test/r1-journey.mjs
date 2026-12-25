@@ -150,8 +150,44 @@ test("no call on missing operators, wrong client/artifact, unsafe namespace or u
   for (const patch of [{ deployments: [{ app_name: app }] }, { repositories: [repo] }, { truncated: true },
     { fresh: false }, { fresh: undefined }, { consistent: false }, { authoritative: false },
     { complete: false }, { exclusive: false }, { owner: other }]) {
-    for (const at of [1, 2, 3]) await refuses(o => editView(o, at, v => Object.assign(v, patch)), at - 1);
+    for (const at of [1, 2, 3]) await refuses(o => editView(o, at, v => Object.assign(v, patch)), at - 1, at === 3);
   }
+});
+
+for (const at of [4, 5]) {
+  test(`failed pinned run on inventory ${at} fails the journey but permits verified cleanup`, async () => {
+    for (const patch of [{ status: "failed" }, { outcome: { classification: "cancelled" } }]) {
+      const events = await refuses(o => editView(o, at, v => Object.assign(v.deployments[0], patch)),
+        at === 4 ? 5 : 6, false, at === 4 ? "binding" : "live");
+      assert.equal(events.at(-1), "probe:deleted");
+    }
+  });
+}
+
+test("orphan after upload requires recovery even on denied retention or price drift", async () => {
+  for (const stop of ["allow", "deny", "drift"]) {
+    await refuses(o => {
+      editView(o, 3, v => { v.repositories = [repo]; });
+      if (stop === "deny") o.consent = q => q.permission === "confirm_upload";
+      if (stop === "drift") editTool(o, 2, d => { d.price.static_site_monthly_usd++; });
+    }, 2, true, "retention");
+  }
+});
+
+test("cancelled delete acceptance or inventory requires recovery", async () => {
+  const cancelled = { classification: "cancelled" };
+  await refuses(o => editTool(o, 5, d => { d.outcome = cancelled; }), 5, true, "cleanup");
+  await refuses(o => editView(o, 6, v => { v.deployments[0].outcome = cancelled; }), 6, true, "cleanup");
+  await refuses(o => editView(o, 6, v => { v.deployments[0].billing = { state: "active" }; }), 6, true, "cleanup");
+  await refuses(o => editTool(o, 3, d => { d.outcome = cancelled; }), 5, false, "binding");
+  await refuses(o => editTool(o, 6, d => { d.deployment.outcome = cancelled; }), 6, true, "cleanup");
+});
+
+test("a pinned run cannot move from live back to deploying", async () => {
+  await refuses(o => editView(o, 5, v => { v.deployments[0].status = "deploying"; }), 6, false, "live");
+  await refuses(o => editTool(o, 4, d => {
+    Object.assign(d.deployment, { status: "deploying", run_status: "deploying", outcome: null });
+  }), 6, false, "live");
 });
 
 test("reject malformed/error envelopes, replacement, denial and any reprice without committing", async () => {
@@ -256,6 +292,7 @@ test("a lost delete response still triggers a fresh orphan check without a secon
 
 test("clock advances while waiting for live, copy removal and cache retirement", async () => {
   const { options, calls } = fixture();
+  editView(options, 4, v => { v.deployments[0].status = "deploying"; });
   editTool(options, 4, d => {
     Object.assign(d.deployment, { status: "deploying", run_status: "deploying", outcome: null });
   });
@@ -278,6 +315,7 @@ test("clock advances while waiting for live, copy removal and cache retirement",
 test("timeout while deploying starts a separate cleanup budget; billing, remaining copy or route hang cannot pass", async () => {
   for (const stuck of ["deploying", "billing", "copy", "route"]) {
     const { options, calls } = fixture();
+    if (stuck === "deploying") editView(options, 4, v => { v.deployments[0].status = "deploying"; });
     const call = options.client.callTool;
     options.client.callTool = (...params) => {
       const result = call(...params);
@@ -306,7 +344,7 @@ test("timeout while deploying starts a separate cleanup budget; billing, remaini
       ? { ok: false, recoveryRequired: false, stage: "live" }
       : { ok: false, recoveryRequired: true, stage: "cleanup" });
     assert.equal(calls.filter(c => c.name === "varity_delete_deployment").length, 1);
-    assert.ok(options.clock.now() <= 600_000);
+    assert.equal(options.clock.now(), stuck === "deploying" ? 600_000 : 240_000);
   }
 });
 

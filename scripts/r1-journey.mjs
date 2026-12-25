@@ -5,6 +5,7 @@ const realClock = { now: () => performance.now(), sleep: (ms, signal) => sleep(m
 const uuid = value => typeof value === "string" && /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/.test(value);
 const text = value => typeof value === "string" && value.trim() !== "" && value.trim() === value;
 const amount = value => Number.isFinite(value) && value >= 0;
+const noFailure = ({ outcome }) => outcome == null || outcome.classification === "succeeded";
 
 function requireProof(condition) {
   if (!condition) throw new Error("Unproven");
@@ -46,6 +47,7 @@ function question({ data, message }, app, permission) {
 }
 
 function sourceCopy(view, bound, previous) {
+  // Identity authorizes cleanup even for a failed run. It never proves success.
   const [row] = view.deployments, [repo] = view.repositories;
   requireProof(bound && view.deployments.length === 1 && view.repositories.length === 1 &&
     row.id === bound.id && row.app_name === bound.app_name && row.run_id === bound.run_id &&
@@ -61,21 +63,24 @@ function sourceCopy(view, bound, previous) {
 async function verifyRemoval({ bound, copy, data, status, inventory, probe, marker, pause }) {
   requireProof(data.deployment === bound.id && uuid(data.run_id) && data.run_id !== bound.run_id &&
     data.run_id !== bound.id && ["deleting", "deleted"].includes(data.public_status) &&
-    data.deleted === (data.public_status === "deleted") && data.source_copy === "deletion_queued" && data.found !== false);
+    data.deleted === (data.public_status === "deleted") && noFailure(data) &&
+    data.source_copy === "deletion_queued" && data.found !== false);
   let absent = false;
+  let deleted = data.deleted;
   for (;;) {
     const d = await status(data.run_id);
-    requireProof(["deleting", "deleted"].includes(d.status));
+    requireProof(d.status === "deleted" || (!deleted && d.status === "deleting"));
     const view = await inventory();
     requireProof(view.deployments.length <= 1 && view.deployments.every(row =>
       row.id === bound.id && row.app_name === bound.app_name && row.run_id === data.run_id &&
-      ["deleting", "deleted"].includes(row.status)));
+      (row.status === "deleted" || (d.status === "deleting" && row.status === "deleting")) && noFailure(row)));
+    deleted = d.status === "deleted" || view.deployments[0]?.status === "deleted";
     requireProof(view.repositories.length <= (absent ? 0 : 1) && view.repositories.every(repo =>
       repo.id === copy.id && repo.full_name === copy.full_name && repo.name === copy.name &&
       repo.private === true && repo.created_by === "deploy_key"));
     absent = !view.repositories.length;
-    if (d.status === "deleted" && d.billing?.state === "stopped" && !d.url &&
-        absent && view.deployments.every(row => row.status === "deleted")) {
+    if (d.status === "deleted" && d.billing?.state === "stopped" && !d.url && absent) {
+      requireProof(view.deployments.every(row => !("billing" in row) || row.billing?.state === "stopped"));
       const retired = await probe();
       if ([404, 410].includes(retired.status) && !retired.body.includes(marker)) return;
     }
@@ -97,7 +102,8 @@ async function verifyRemoval({ bound, copy, data, status, inventory, probe, mark
  * inventory(signal): authenticated public reads, never cached or inferred from MCP;
  * {owner,exclusive,authoritative,fresh,complete,consistent,truncated,repositories,
  * deployments}. Flags cover both lists including replica agreement. Normalize durable
- * id, app_name, run_id, status and source from owner detail; include deleted rows
+ * id, app_name, run_id, status and source from owner detail; preserve outcome
+ * and billing when served. Include deleted rows
  * if returned. Reject unverified freshness, alias collisions and partial pages.
  * consent({permission,message,price},signal): explicit true for these exact terms.
  * probe(url,fetchOptions): independent GET -> {fresh,url,redirected,status,body};
@@ -188,10 +194,14 @@ export async function runJourney(options) {
     const second = await tool("varity_deploy", agreed);
     stage = "retention";
     const retention = question(second, app, "confirm_private_copy");
-    pending = false; // explicitly sent:false; no ambiguous upload to reconcile
-    requireProof(isDeepStrictEqual(p, retention.price));
-    requireProof(await wait(signal => options.consent(retention, signal), 120_000) === true);
-    await empty();
+    try {
+      requireProof(isDeepStrictEqual(p, retention.price));
+      requireProof(await wait(signal => options.consent(retention, signal), 120_000) === true);
+    } finally {
+      // Even on refusal, sent:false alone cannot rule out an orphan.
+      await empty();
+      pending = false;
+    }
     stage = "create";
     pending = true;
     const { data } = await tool("varity_deploy", { ...agreed, confirm_private_copy: true });
@@ -200,9 +210,13 @@ export async function runJourney(options) {
       !("update" in data) && !("confirmation_required" in data));
     bound = data;
     stage = "binding";
-    copy = sourceCopy(await inventory(), bound);
+    const created = await inventory();
+    copy = sourceCopy(created, bound);
+    const [row] = created.deployments;
+    requireProof(noFailure(row) && (row.status === "live" ||
+      (row.status === "deploying" && data.public_status === "deploying")));
     requireProof(isDeepStrictEqual(p, data.price) && ["deploying", "live"].includes(data.public_status) &&
-      (!data.outcome || data.outcome.classification === "succeeded") &&
+      noFailure(data) &&
       data.saved_files === 1 && data.left_out_count === 0 && isDeepStrictEqual(data.secret_files_not_saved, []));
     stage = "live";
     for (;;) {
@@ -211,7 +225,7 @@ export async function runJourney(options) {
         requireProof(d.url === url && d.no_active_release !== true && d.outcome?.classification === "succeeded");
         break;
       }
-      requireProof(d.status === "deploying");
+      requireProof(row.status === "deploying" && d.status === "deploying");
       await pause();
     }
     stage = "marker";
@@ -232,6 +246,8 @@ export async function runJourney(options) {
         const view = await inventory(); // even a lost create can leave an orphan
         requireProof(!conflict && bound && copy);
         sourceCopy(view, bound, copy);
+        const [row] = view.deployments;
+        if (row.status !== "live" || !noFailure(row)) failure ??= "live";
         deleteAttempted = true;
         const { data } = await tool("varity_delete_deployment", { deployment_id: bound.id });
         await verifyRemoval({ bound, copy, data, status, inventory, probe, marker: folder.marker, pause });
