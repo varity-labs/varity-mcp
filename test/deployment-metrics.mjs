@@ -32,7 +32,7 @@ const BODY = {
     { service: "postgres", cpu: { status: "measured", reason: null, cores_used: 0.2 } },
     {
       service: "redis", observed_at: null,
-      cpu: { status: "not_measured", reason: "lease_shell_unavailable", cores_used: null, allocated_cores: 0.25 },
+      cpu: { status: "not_measured", reason: "usage_read_failed", cores_used: null, allocated_cores: 0.25 },
       storage: { status: "not_measured", reason: "storage_timeout", used_bytes: null },
     },
   ],
@@ -71,7 +71,7 @@ test("the message names what was not measured with the served reason, and gives 
   const { out } = await call({ deployment: "my-app" });
   for (const part of [
     "cpu: not measured (a_reason_from_next_year)", "memory: partial (some_samples_missing)",
-    "redis cpu: not measured (lease_shell_unavailable)", "redis storage: not measured (storage_timeout)",
+    "redis cpu: not measured (usage_read_failed)", "redis storage: not measured (storage_timeout)",
   ]) assert.ok(out.message.includes(part), `${part} in: ${out.message}`);
   assert.doesNotMatch(out.message, /network|postgres/);
   assert.doesNotMatch(out.message, /\b0\b/);
