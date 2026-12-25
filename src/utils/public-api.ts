@@ -33,12 +33,18 @@ export interface CallContext {
   signal?: AbortSignal;
   /** Sends one MCP progress message; absent when the client gave no progress token. */
   progress?: (message: string) => Promise<void>;
+  /** Absolute folder deadline, adjusted only for elapsed dialog time. */
+  deadlineAt?: () => number;
 }
 
 const callContext = new AsyncLocalStorage<CallContext>();
 
 export function runInCallContext<T>(context: CallContext, fn: () => T): T {
   return callContext.run(context, fn);
+}
+
+export function withRequestDeadline<T>(deadlineAt: () => number, work: () => T): T {
+  return runInCallContext({ ...currentCall(), deadlineAt }, work);
 }
 
 /**
@@ -352,6 +358,7 @@ export interface PublicApiRequestOptions {
   raw?: { data: Uint8Array; contentType: string };
   /** Overrides `PUBLIC_API_GET_TIMEOUT_MS` (an upload of a large archive). */
   timeoutMs?: number;
+  startBefore?: number;
   /** Extra request headers (an approval id); never the key, idempotency or content headers. */
   headers?: Record<string, string>;
   /** Starts or changes something the user pays for: never sent once the client has ended the call. */
@@ -383,15 +390,17 @@ async function sendRequest<T>(
   if (options.paid && callSignal()?.aborted) {
     throw new VarityPublicApiError("The client ended this call, so this request was not sent.", "CALL_ENDED");
   }
+  const body = options.raw ? options.raw.data : options.body === undefined ? undefined : JSON.stringify(options.body);
+  // Sample after credentials and encoding, including retries and billing-error reads.
+  const now = Date.now();
+  const left = (currentCall().deadlineAt?.() ?? Infinity) - now;
+  if (left <= 0 || now >= (options.startBefore ?? Infinity)) {
+    throw new VarityPublicApiError("Time ran out before sending the request.", "FOLDER_SAVE_INCOMPLETE");
+  }
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), options.timeoutMs ?? PUBLIC_API_GET_TIMEOUT_MS);
+  const timeout = setTimeout(() => controller.abort(), Math.min(left, options.timeoutMs ?? PUBLIC_API_GET_TIMEOUT_MS));
   try {
-    const res = await fetch(`${INFRASTRUCTURE.GATEWAY}${path}`, {
-      method,
-      headers,
-      body: (options.raw ? options.raw.data : options.body === undefined ? undefined : JSON.stringify(options.body)) as BodyInit | undefined,
-      signal: controller.signal,
-    });
+    const res = await fetch(`${INFRASTRUCTURE.GATEWAY}${path}`, { method, headers, body: body as BodyInit | undefined, signal: controller.signal });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       const body = data as { code?: string; error?: unknown; message?: string; action?: string };
@@ -449,17 +458,10 @@ export async function listDeployments(): Promise<PublicDeployment[]> {
 
 export async function getDeployment(id: string, timeoutMs?: number): Promise<PublicDeployment> {
   const data = await publicApiRequest<{ deployment?: PublicDeployment }>(
-    "GET",
-    `/api/deployments/${encodeURIComponent(id)}`,
-    timeoutMs === undefined ? {} : { timeoutMs }
+    "GET", `/api/deployments/${encodeURIComponent(id)}`, { timeoutMs }
   );
   if (!data.deployment) {
-    throw new VarityPublicApiError(
-      "Deployment not found.",
-      "DEPLOYMENT_NOT_FOUND",
-      404,
-      "Check the deployment id or app slug."
-    );
+    throw new VarityPublicApiError("Deployment not found.", "DEPLOYMENT_NOT_FOUND", 404, "Check the deployment id or app slug.");
   }
   return data.deployment;
 }
@@ -604,11 +606,7 @@ export async function createUploadDeployment(
   );
 }
 
-/**
- * A private repository Varity keeps for the caller (gateway
- * `createHostedRepository`): `<owner prefix>-<name>` in Varity's hosted org.
- * Creation is idempotent by name.
- */
+/** Private `<owner prefix>-<name>` in Varity's hosted org. Creation is idempotent by name. */
 export interface HostedRepository {
   id: number;
   owner: string;
@@ -618,9 +616,9 @@ export interface HostedRepository {
 }
 
 /** `POST /api/github/hosted-repositories {name}` — 201 `{repository}`. */
-export async function createHostedRepository(name: string): Promise<HostedRepository> {
+export async function createHostedRepository(name: string, startBefore: number): Promise<HostedRepository> {
   const data = await publicApiRequest<{ repository?: Partial<HostedRepository> }>("POST", "/api/github/hosted-repositories", {
-    body: { name },
+    body: { name }, startBefore,
   });
   const repo = data.repository;
   if (!repo || typeof repo.owner !== "string" || typeof repo.name !== "string" || typeof repo.full_name !== "string") {

@@ -150,9 +150,7 @@ export async function askBeforePaying(server: McpServer, first: Asked, read?: ()
     if (!asked || "content" in asked) return asked;
     const said = JSON.stringify([asked.files?.argument, asked.question, asked.prices.map(({ amount }) => amount)]);
     if (said === answers.agreed) return null;
-    const askedAt = Date.now();
-    const refusal = await askOnce(server, asked, answers.agreed === undefined ? "" : "Something changed after your answer, so please answer again. ");
-    answers.answerMs += Date.now() - askedAt;
+    const refusal = await askOnce(server, asked, answers);
     if (refusal) return refusal;
     answers.agreed = said;
     if (!read || !hasDialog(server)) return null;
@@ -169,12 +167,17 @@ export async function askBeforePaying(server: McpServer, first: Asked, read?: ()
 async function askOnce(
   server: McpServer,
   { tool, question, yes, confirm, prices, data, key, files, settings, argument = "confirm", nothing = "nothing was created or charged", otherwise = "", refusal = "NOT_CONFIRMED" }: Question,
-  changed: string
+  answers: Answers
 ) {
+  const changed = answers.agreed === undefined ? "" : "Something changed after your answer, so please answer again. ";
   const other = prices.find((price) => price.agreed !== undefined && !isAgreed(price));
   const stated = `${changed}${other ? `The price is now ${usdExact(other.amount)}, not the agreed ${usdExact(other.agreed!)}. ` : ""}${question}`;
+  const askedAt = Date.now();
   const answer = await askUser(server, stated, yes);
-  if (answer === "yes") return null;
+  if (answer === "yes") {
+    answers.answerMs += Date.now() - askedAt;
+    return null;
+  }
   if (answer === "no") {
     return errorResponse(refusal, `The user did not confirm, so ${nothing}.`, "Ask the user before trying again.");
   }

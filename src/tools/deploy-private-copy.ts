@@ -242,10 +242,11 @@ async function withPacing<T>(send: () => Promise<T>, startedAt: number): Promise
       if (!(err instanceof VarityPublicApiError) || err.status !== 429 || err.retryAfterSeconds === undefined) return { err };
       const waitMs = (err.retryAfterSeconds + 1) * 1000 + Math.floor(Math.random() * 3000);
       const now = Math.max(Date.now(), wokeAt);
-      if (waits === PRIVATE_COPY_LIMITS.maxPacedWaits || now + waitMs > deadlineAt) return { err };
+      if (waits === PRIVATE_COPY_LIMITS.maxPacedWaits || now + waitMs >= deadlineAt) return { err };
       waits += 1;
       wokeAt = now + waitMs;
       await pacing.sleep(waitMs);
+      if (Date.now() >= deadlineAt) return { err: OUT_OF_TIME };
     }
   }
 }
@@ -280,6 +281,7 @@ function commitFailure(err: unknown, files: HostedChangeFile[], landed: boolean)
 
 /** The create's own refusal: null when the hosted route is unavailable (the caller's no-folder copy). */
 function createRefused(err: unknown): ToolResult | null {
+  if (err === OUT_OF_TIME || codeOf(err) === "FOLDER_SAVE_INCOMPLETE") return incomplete();
   if (!(err instanceof VarityPublicApiError)) return errorResponse("FOLDER_SAVE_FAILED", `Varity could not start saving this folder. ${NOTHING}`, AGAIN);
   if (hostedRouteUnavailable(err)) return null;
   if (err.code === "hosted_repository_name_in_use") {
@@ -518,7 +520,9 @@ export async function deployPrivateCopy(collected: CollectedFolder, deploy: Fold
 async function saveAndDeploy(collected: CollectedFolder, commits: HostedChangeFile[][], deploy: FolderDeploy, target: Target): Promise<ToolResult | null> {
   const limits = PRIVATE_COPY_LIMITS;
 
-  const created = await withPacing(() => createHostedRepository(deploy.appName), deploy.startedAt);
+  const commitBy = deploy.startedAt + limits.commitDeadlineMs;
+  if (Date.now() >= commitBy) return incomplete();
+  const created = await withPacing(() => createHostedRepository(deploy.appName, commitBy), deploy.startedAt);
   if ("err" in created) return createRefused(created.err);
   const repo = created.value;
   if (target.kind === "revision" && !sameRepository(target.repositoryUrl, repo.full_name)) return nameInUse(deploy.appName);
@@ -527,7 +531,7 @@ async function saveAndDeploy(collected: CollectedFolder, commits: HostedChangeFi
   const branch = runBranch();
   let head: string | undefined;
   for (const [i, files] of commits.entries()) {
-    if (Date.now() - deploy.startedAt > limits.commitDeadlineMs) return incomplete();
+    if (Date.now() >= commitBy) return incomplete();
     const change: HostedChange = {
       repo: { owner: repo.owner, name: repo.name },
       base_ref: repo.default_branch || "main",

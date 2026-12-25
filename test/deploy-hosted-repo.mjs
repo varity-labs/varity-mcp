@@ -23,6 +23,7 @@ process.env.HOME = mkdtempSync(join(tmpdir(), "varity-r1-"));
 delete process.env.VARITY_API_KEY;
 
 const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+const { ElicitRequestSchema } = await import("@modelcontextprotocol/sdk/types.js");
 const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
 const { createVarityServer } = await import("../dist/server.js");
 const { AGREED, DEPLOY_PRICE, PRICE_READ, withoutPriceReads } = await import("./fixtures/priced-deploy.mjs");
@@ -78,10 +79,11 @@ function stubGateway(routes, { clock } = {}) {
   return { calls, restore: () => { globalThis.fetch = original; } };
 }
 
-async function connect() {
+async function connect(dialog) {
   const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();
   await createVarityServer().connect(serverSide);
-  const client = new Client({ name: "r1-test", version: "1" });
+  const client = new Client({ name: "r1-test", version: "1" }, { capabilities: dialog ? { elicitation: {} } : {} });
+  if (dialog) client.setRequestHandler(ElicitRequestSchema, dialog);
   await client.connect(clientSide);
   return client;
 }
@@ -346,41 +348,17 @@ test("429 and 503 return the served Retry-After as a Varity action; nothing is d
   }
 });
 
-test("E9: no commit starts after 170 s and no deploy starts after 200 s; both answer FOLDER_SAVE_INCOMPLETE", async () => {
-  const realNow = Date.now;
-  const t0 = realNow();
-  let offset = 0;
-  Date.now = () => t0 + offset;
-  try {
-    // After the first commit lands the clock passes 170 s: the second commit is never sent.
-    let project1 = project(many(60, (i) => [`f${i}.txt`, "x"]));
-    try {
-      const { isError, out, calls } = await deploy({ path: project1.dir }, base, {
-        clock: (call) => { if (call.route === CHANGES) offset = 171_000; },
-      });
-      assert.equal(isError, true);
-      assert.equal(out.error.code, "FOLDER_SAVE_INCOMPLETE");
-      assert.match(out.error.message, /nothing was deployed or charged/i);
-      assert.equal(out.error.suggestion, "Call varity_deploy again with the same path.");
-      assert.equal(of(calls, CHANGES).length, 1);
-      assert.equal(of(calls, CREATE).length, 0);
-    } finally {
-      project1.cleanup();
-    }
-    offset = 0;
-    // One commit, but it returns after 200 s: the deploy is never started.
-    project1 = project();
-    try {
-      const { out, calls } = await deploy({ path: project1.dir }, base, {
-        clock: (call) => { if (call.route === CHANGES) offset = 201_000; },
-      });
-      assert.equal(out.error.code, "FOLDER_SAVE_INCOMPLETE");
-      assert.equal(of(calls, CREATE).length, 0);
-    } finally {
-      project1.cleanup();
-    }
-  } finally {
-    Date.now = realNow;
+test("E9: no commit starts after 170 s and no deploy starts after 200 s; both answer FOLDER_SAVE_INCOMPLETE", async t => {
+  for (const [count, elapsed] of [[60, 171_000], [1, 201_000]]) {
+    const { dir, cleanup } = project(many(count, i => [`f${i}.txt`, "x"]));
+    t.after(cleanup);
+    const { isError, out, calls } = await timedDeploy(dir, base, call => call.route === CHANGES ? elapsed : undefined);
+    assert.equal(isError, true);
+    assert.equal(out.error.code, "FOLDER_SAVE_INCOMPLETE");
+    assert.match(out.error.message, /nothing was deployed or charged/i);
+    assert.equal(out.error.suggestion, "Call varity_deploy again with the same path.");
+    assert.equal(of(calls, CHANGES).length, 1);
+    assert.equal(of(calls, CREATE).length, 0);
   }
 });
 
@@ -492,62 +470,30 @@ async function withTimeouts(run) {
   }
 }
 
-test("SP-4: hard deadline: no request runs past 230 s, so the whole call ends inside claude.ai's 240 s", async () => {
-  const realNow = Date.now;
-  const t0 = realNow();
-  let offset = 0;
-  Date.now = () => t0 + offset;
-  try {
-    // A commit that failed at 200 s is resent with only the 30 s left.
-    let p = project();
-    try {
-      const { isError, calls } = await withTimeouts((timeout) => deploy({ path: p.dir }, {
-        ...base,
-        [CHANGES]: (call) => (call.index === 0 ? "throw" : [201, { branch: call.body.branch, commit_sha: sha(7), base_sha: sha(9) }]),
-      }, {
-        clock: (call) => {
-          call.timeout = timeout();
-          if (call.route === CHANGES && call.index === 0) offset = 200_000;
-          if (call.route === CHANGES && call.index === 1) offset = 0;
-        },
-      }));
-      assert.equal(isError, false);
-      assert.equal(of(calls, CHANGES)[0].timeout, 60_000);
-      assert.equal(of(calls, CHANGES)[1].timeout, 30_000);
-    } finally {
-      p.cleanup();
-    }
-    // A commit that failed after 230 s is not resent at all.
-    offset = 0;
-    p = project();
-    try {
-      const { out, calls } = await deploy({ path: p.dir }, { ...base, [CHANGES]: ["throw"] }, {
-        clock: (call) => { if (call.route === CHANGES) offset = 231_000; },
-      });
-      assert.equal(out.error.code, "FOLDER_SAVE_INCOMPLETE");
-      assert.equal(of(calls, CHANGES).length, 1);
-      assert.equal(of(calls, CREATE).length, 0);
-    } finally {
-      p.cleanup();
-    }
-    // The deploy started at 199 s gets 31 s, not the 60 s default.
-    offset = 0;
-    p = project();
-    try {
-      const { isError, calls } = await withTimeouts((timeout) => deploy({ path: p.dir }, base, {
-        clock: (call) => {
-          call.timeout = timeout();
-          if (call.route === CHANGES) offset = 199_000;
-        },
-      }));
-      assert.equal(isError, false);
-      assert.equal(of(calls, CREATE)[0].timeout, 31_000);
-    } finally {
-      p.cleanup();
-    }
-  } finally {
-    Date.now = realNow;
-  }
+function timedDeploy(dir, routes, elapsed) {
+  return withPacedClock(clock => withTimeouts(timeout => deploy({ path: dir }, routes, {
+    clock(call) {
+      call.timeout = timeout();
+      clock.offset = elapsed(call, clock.offset) ?? clock.offset;
+    },
+  })));
+}
+
+test("SP-4: hard deadline: no request runs past 230 s, so the whole call ends inside claude.ai's 240 s", async t => {
+  const { dir, cleanup } = project();
+  t.after(cleanup);
+  const resend = await timedDeploy(dir, {
+    ...base, [CHANGES]: call => call.index === 0 ? "throw" : [201, { branch: call.body.branch, commit_sha: sha(7), base_sha: sha(9) }],
+  }, call => call.route === CHANGES ? (call.index === 0 ? 200_000 : 0) : undefined);
+  assert.equal(resend.isError, false);
+  assert.deepEqual(of(resend.calls, CHANGES).map(c => c.timeout), [60_000, 30_000]);
+  const late = await timedDeploy(dir, { ...base, [CHANGES]: ["throw"] }, call => call.route === CHANGES ? 231_000 : undefined);
+  assert.equal(late.out.error.code, "FOLDER_SAVE_INCOMPLETE");
+  assert.equal(of(late.calls, CHANGES).length, 1);
+  assert.equal(of(late.calls, CREATE).length, 0);
+  const last = await timedDeploy(dir, base, call => call.route === CHANGES ? 199_000 : undefined);
+  assert.equal(last.isError, false);
+  assert.equal(of(last.calls, CREATE)[0].timeout, 31_000);
 });
 
 test("422 secret_path_refused names the file and ends with a Varity action", async () => {
@@ -650,6 +596,56 @@ test("#1099 pacing: a 40-unit folder against a 23-per-minute stub completes in o
     } finally {
       cleanup();
     }
+  });
+});
+
+test("R7 cutoff: four 45s reads after private-copy consent cannot create a repository", async () => {
+  await withPacedClock(async clock => {
+    let answers = 0, reads = 0;
+    const client = await connect(async () => {
+      answers++;
+      clock.offset += 90_000;
+      return { action: "accept", content: { confirm: true } };
+    });
+    const { dir, cleanup } = project();
+    try {
+      const { calls, out } = await deploy({ path: dir }, base, { client, clock(call) {
+        if (answers === 2 && call.route.startsWith("GET ")) { reads++; clock.offset += 45_000; }
+      } });
+      assert.equal(answers, 2);
+      assert.equal(reads, 4);
+      assert.equal(of(calls, HOSTED).length, 0);
+      assert.equal(out.error.code, "FOLDER_SAVE_INCOMPLETE");
+    } finally { cleanup(); await client.close(); }
+  });
+});
+
+test("R7 cutoff: pricing uses the remaining budget at each send, even for replacements", async t => {
+  const { dir, cleanup } = project();
+  t.after(cleanup);
+  for (const app of [NO_APP, [200, { deployment: { id: "site", runtime: "static", status: "live", billing: { fixed_monthly_cost_usd: 1 } } }]]) {
+    const { calls } = await timedDeploy(dir, { ...base, "GET /api/deployments/my-site": [app] },
+      (call, elapsed) => call.route === PRICE_READ ? elapsed + 5_000 : 190_000);
+    assert.deepEqual(of(calls, PRICE_READ).map(c => c.timeout), app === NO_APP ? [40_000, 35_000, 30_000] : [40_000]);
+  }
+});
+
+test("R7 cutoff: repository creation stops at 170s, including a late wake from 429", async t => {
+  const { dir, cleanup } = project();
+  t.after(cleanup);
+  for (const elapsed of [169_999, 170_000, 171_000]) {
+    await withPacedClock(async clock => {
+      const { calls } = await deploy({ path: dir }, base, { clock(call) { if (call.route === SOURCES) clock.offset = elapsed; } });
+      assert.equal(of(calls, HOSTED).length, elapsed < 170_000 ? 1 : 0, String(elapsed));
+    });
+  }
+  await withPacedClock(async clock => {
+    const { pacing } = await import("../dist/tools/deploy-private-copy.js");
+    pacing.sleep = async () => { clock.offset = 170_001; };
+    const { calls, out } = await deploy({ path: dir }, { ...base,
+      [HOSTED]: [[429, { code: "busy" }, { "Retry-After": "1" }], repoFor("my-site")] });
+    assert.equal(of(calls, HOSTED).length, 1);
+    assert.equal(out.error.code, "FOLDER_SAVE_INCOMPLETE");
   });
 });
 

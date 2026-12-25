@@ -209,8 +209,9 @@ or release state.
 - `askBeforePaying` (`src/utils/ask-user.ts`) gates paid actions in `varity_deploy`,
   `varity_deploy_template`, `varity_deploy_agent`, `varity_machines_create` and
   restarts before create or upload. Form clients ask even with `confirm: true`.
-  After yes, reread app and price; ask again on change. Folder deadlines exclude
-  the 240 s answer window. Cancellation withdraws the question; `sendRequest`
+  After yes, reread app and price; ask again on change. Exclude only dialog wait.
+  Folder requests share 230 s, including pricing and retries; start repository
+  saves before 170 s and deploy by 200 s. Cancellation withdraws the question; `sendRequest`
   blocks late paid requests (`paid`) but cannot recall sent ones. `withProgress`
   reports every 10 s with a progress token. No answer sends nothing
   (`QUESTION_NOT_ANSWERED`). Other clients get `confirmation_required` until

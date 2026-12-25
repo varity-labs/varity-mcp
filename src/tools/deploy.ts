@@ -7,6 +7,7 @@ import {
   createUploadSource,
   uploadSourceArchive,
   getDeployment,
+  withRequestDeadline,
   VarityPublicApiError,
   type PublicDeployment,
 } from "../utils/public-api.js";
@@ -30,19 +31,12 @@ import {
 } from "./deploy-copy.js";
 
 /**
- * `varity_deploy` → `POST /api/deployments` through the one public-API client
- * (no CLI subprocess). The body is the same public create contract
- * the CLI sends (`app_name`, `repo_url` | `image`, `port`, `volume_*`); the
- * control plane owns framework detection, hosting, build and lifecycle. The
+ * `varity_deploy` → `POST /api/deployments` through the public API (no CLI).
  * MCP only names the source: an explicit repo/image, else (stdio only) the
  * project's `origin` remote through the injected `LocalSource`. A folder with
  * no public GitHub repo (no `origin`, or one Varity cannot read) is collected
- * and uploaded through IF-UPLOAD (`POST /api/deployments/sources`, then a PUT
- * of the archive, then a create naming the sealed `source_id`); while that
- * route is unavailable it is saved as a private copy Varity keeps and
- * deployed from its commit (`deploy-private-copy.ts`). The remote toolset registers this
- * tool without a local source, so its schema has no `path` and this module
- * reads no file.
+ * and uploaded through IF-UPLOAD (slot, archive, sealed source_id) or saved
+ * as a private copy and deployed from its commit. Remote has no local source.
  */
 
 /** A project folder, its `origin` remote, its walk and its packer; stdio only (`deploy-local-source.ts`). */
@@ -369,13 +363,17 @@ async function deployQuestion(appName: string, consent: Consent, app: PublicDepl
 type DeployConsent = Consent & { startedAt: number; confirm_upload?: boolean; confirm_private_copy?: boolean };
 
 /** Recheck the target and price for each distinct way of sending files. */
-async function deployConsent(server: McpServer, appName: string, consent: DeployConsent, scope?: "upload" | "private_copy") {
+async function deployConsent(server: McpServer, appName: string, consent: DeployConsent, scope?: "upload" | "private_copy" | "origin") {
   let app: PublicDeployment | null = null;
   let privateOnly = false;
   const read = async (): Promise<Asked> => {
-    const left = timeoutBefore(consent.startedAt + consent.answerMs + PRIVATE_COPY_LIMITS.hardDeadlineMs);
-    if (scope && left <= 0) return errorResponse("FOLDER_SAVE_INCOMPLETE", "Time ran out before deployment started.", "Retry with the same folder.");
-    const live = await liveApp(appName, scope ? left : undefined);
+    const start = consent.startedAt + consent.answerMs;
+    const expired = () => scope === "private_copy" ? Date.now() >= start + PRIVATE_COPY_LIMITS.commitDeadlineMs
+      : scope && Date.now() > start + PRIVATE_COPY_LIMITS.deployDeadlineMs;
+    const late = () => errorResponse("FOLDER_SAVE_INCOMPLETE", "Time ran out before deployment started.", "Retry with the same folder.");
+    if (expired()) return late();
+    const live = await liveApp(appName, scope ? timeoutBefore(start + PRIVATE_COPY_LIMITS.hardDeadlineMs) : undefined);
+    if (expired()) return late();
     if (live && "content" in live) return live;
     app = live?.app ?? null;
     // A revision keeps storage. If we cannot price an upload adding a volume, only a revision is safe.
@@ -385,8 +383,9 @@ async function deployConsent(server: McpServer, appName: string, consent: Deploy
     if (privateOnly && scope === "upload") return null;
     consent.price = undefined;
     const asked = await deployQuestion(appName, privateOnly ? { ...consent, volumeGb: undefined } : consent, app);
+    if (expired()) return late();
     if (privateOnly && asked && "question" in asked) asked.question += " This update keeps the existing storage settings.";
-    return scope ? folderQuestion(asked, scope, consent) : asked;
+    return scope && scope !== "origin" ? folderQuestion(asked, scope, consent) : asked;
   };
   const refusal = await askBeforePaying(server, await read(), read, consent);
   return refusal ?? { app, privateOnly };
@@ -475,12 +474,13 @@ export function registerDeployTool(server: McpServer, localSource?: LocalSource)
         agreedStaticSiteUsd: agreed_static_site_usd,
         image: Boolean(image), volumeGb: volume_size, answerMs: 0,
       };
-      const fromFolder = (local: LocalSource, path: string, appName: string, why: string) => deployFolder(local, path, {
+      const hardAt = () => startedAt + consent.answerMs + PRIVATE_COPY_LIMITS.hardDeadlineMs;
+      const fromFolder = (local: LocalSource, path: string, appName: string, why: string) => withRequestDeadline(hardAt, () => deployFolder(local, path, {
         appName, volume, why,
         get startedAt() { return startedAt + consent.answerMs; },
         consent: scope => deployConsent(server, appName, consent, scope),
         price: () => consent.price,
-      }, uploadState);
+      }, uploadState));
       let repoUrl = repo_url;
       let folder: { folder: string; explicit: boolean } | undefined;
       if (!repoUrl && !image) {
@@ -517,13 +517,15 @@ export function registerDeployTool(server: McpServer, localSource?: LocalSource)
       }
       Object.assign(request, volume);
 
-      // mcp#111: a live app name is replaced, not duplicated; a new app is paid.
       const appName = request.app_name as string;
-      const gate = await deployConsent(server, appName, consent);
+      // An inferred origin and its local fallback share the same clock.
+      const check = () => deployConsent(server, appName, consent, folder ? "origin" : undefined);
+      const gate = await (folder ? withRequestDeadline(hardAt, check) : check());
       if ("content" in gate) return gate;
 
       try {
-        return await deployAccepted(await createDeployment(request), consent.price);
+        const send = async () => deployAccepted(await createDeployment(request), consent.price);
+        return await (folder ? withRequestDeadline(hardAt, send) : send());
       } catch (err) {
         if (err instanceof VarityPublicApiError && err.code === "source_repository_unreadable") {
           // The repo came from this folder's origin: deploy the folder itself, privately.
