@@ -54,8 +54,10 @@ function sourceCopy(view, bound, previous) {
     Number.isSafeInteger(repo.id) && repo.id > 0 && repo.created_by === "deploy_key" && repo.private === true &&
     text(repo.name) && /^[0-9a-f]{16}-/.test(repo.name) && repo.name.slice(17) === bound.app_name &&
     text(repo.full_name) && /^[\w-]+\/[^/]+$/.test(repo.full_name) && repo.full_name.endsWith(`/${repo.name}`) &&
-    row.source.repository_url === `https://github.com/${repo.full_name}` &&
     (!previous || (previous.id === repo.id && previous.full_name === repo.full_name)));
+  // Create sends the bare URL; the gateway can serve its clone spelling.
+  const bare = `https://github.com/${repo.full_name}`;
+  requireProof(row.source.repository_url === bare || row.source.repository_url === `${bare}.git`);
   return { name: repo.name, id: repo.id, full_name: repo.full_name };
 }
 

@@ -75,7 +75,7 @@ async function sdkJourney(t, refuseCommit) {
         events.push("deploy");
         request = body;
         deployment = { id, app_name: body.app_name, status: "live", run_id: run, url, outcome,
-          source: { type: "repository", repository_url: body.repo_url }, billing: { state: "active" } };
+          source: { type: "repository", repository_url: `${body.repo_url}.git` }, billing: { state: "active" } };
         return respond(202, { id, app_name: app, status: "deploying", run_id: run });
       case `GET /api/deployments/${id}`:
         events.push(deployment.billing.state);
@@ -147,6 +147,7 @@ async function sdkJourney(t, refuseCommit) {
   if (!refuseCommit) {
     assert.deepEqual(change.files, [{ path: "index.html", content: marker, encoding: "utf-8" }]);
     assert.deepEqual(request, { app_name: app, repo_url: source.repository_url, commit, source: "mcp" });
+    assert.deepEqual(result, { ok: true, recoveryRequired: false });
     assert.equal(deployment.billing.state, "stopped");
     assert.equal(repository, undefined);
   }
@@ -154,9 +155,8 @@ async function sdkJourney(t, refuseCommit) {
 }
 
 const permissions = ["confirm_upload", "upload unavailable", "confirm_private_copy"];
-test("SDK local server deploys the marker privately and verifies stopped billing and retirement", async t => {
-  const { events, result } = await sdkJourney(t, false);
-  assert.deepEqual(result, { ok: true, recoveryRequired: false });
+test("SDK local server binds a bare create to .git inventory and verifies stopped billing and retirement", async t => {
+  const { events } = await sdkJourney(t, false);
   assert.deepEqual(events, [...permissions, "repository", "commit", "deploy", "active", "marker", "cross",
     "active", "approve", "queue", "delete", "stopped", "retired"]);
 });
@@ -419,6 +419,19 @@ test("lost acceptance or orphaned private save reconciles even without a deploym
     editView(o, 4, v => { v.deployments = []; });
   }, 3, true, "create");
   assert.equal(events.at(-1), "inventory:live");
+});
+
+test("only bare and literal .git repository URLs bind, including on the cleanup recheck", async () => {
+  const bare = source.repository_url;
+  for (const repository_url of [
+    ...[".git.evil", ".git.git", ".GIT", "?q", ".git?q", "#fragment", "/", ".git/", "%2Egit"].map(s => bare + s),
+    bare.replace("github.com", "user@github.com"), bare.replace("github.com", "github.com.evil"),
+    bare.replace("sandbox", "other"), bare.replace("https:", "http:"),
+  ]) {
+    for (const at of [4, 5]) {
+      await refuses(o => editView(o, at, v => { v.deployments[0].source = { ...source, repository_url }; }), at - 1, true);
+    }
+  }
 });
 
 test("before deletion even on failure: reject ambiguous, stale, divergent or rebound owner data", async () => {
