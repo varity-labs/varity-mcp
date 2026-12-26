@@ -104,6 +104,7 @@ The MCP exposes Varity's deploy surface so your AI tool can take action — not 
 - "Stop my-app and stop billing it"
 - "Why did my deployment fail?"
 - "Show the runtime logs for my deployment"
+- "How much CPU and memory does my app use?"
 
 **Preview a Vercel migration**
 - "Preview what would change when migrating github.com/me/my-app"
@@ -140,6 +141,7 @@ The URL comes from `varity_deploy_status` and the monthly maximum from `varity_c
 | `varity_deploy` | Deploy the current project to production. Before it creates a new app it states the price, when billing starts and the balance hold, and asks you; nothing is sent until you agree. An editor that can show the question always shows it; one that cannot gets the same text back and calls again with `confirm: true` and the agreed prices from that answer. It asks in the same way before it replaces a live app (`confirm_replace: true` and the agreed price), and names the highest plan price the new code can lead to. Hosted MCP takes a public GitHub repository or a prebuilt image. In a local editor, you can also give the project folder's absolute path. With your permission, Varity may save a private copy if available and keep it until you delete the deployment. |
 | `varity_deploy_status` | Check the status of a deployment: the current step and time so far while it deploys, how long it took once live, and the last lines of the build error when a build failed |
 | `varity_deploy_logs` | Read runtime logs |
+| `varity_deployment_metrics` | Read the measured CPU, memory, GPU, network, storage, request and latency numbers of a deployment, and the CPU, memory, network and storage of each attached database. A value that was not measured is `null` with a reason, never zero |
 | `varity_delete_deployment` | Request deletion; poll `varity_deploy_status` until it is deleted and billing is stopped. If Varity saved a private copy of a folder for this app, that copy is deleted too. |
 | `varity_show_deployment` | Show a deployment as a card with its monthly price, status steps and live URL. Only on the hosted toolset that the Varity gateway serves; this stdio package does not register it |
 | `varity_set_env` | Set an app's settings (such as API keys) from the project's own `.env` file: you name the settings, the values are read on your computer and never pass through chat. Your app restarts and may be away for a short time; the tool first says so, states what Varity holds from your balance for the app, when it is released and any new price, and asks you |
