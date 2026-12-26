@@ -1,5 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { createVarityServer, VERSION } from "../dist/server.js";
+import { tempDir } from "./helpers/tmp.mjs";
+import { DEPLOY_PRICE, PRICE_READ } from "./fixtures/priced-deploy.mjs";
 import { runJourney } from "../scripts/r1-journey.mjs";
 
 const app = "r1-abc123def456";
@@ -20,6 +27,145 @@ const price = {
 const artifact = { version: "0.0.1", sha256: "a".repeat(64) };
 const owner = "synthetic-a";
 const other = "synthetic-b";
+
+// Local toolset over real SDK transports. Only the gateway and operator evidence
+// are synthetic; this does not attest a published artifact or a live deployment.
+async function sdkJourney(t, refuseCommit) {
+  const dir = join(tempDir("r1-sdk-"), app);
+  mkdirSync(dir);
+  writeFileSync(join(dir, "index.html"), marker);
+  const events = [], unexpected = [], terms = [];
+  const commit = "b".repeat(40);
+  const outcome = { classification: "succeeded" };
+  let repository, change, request, deployment, queued = false;
+  const respond = (status, body) => Response.json(body, { status });
+  t.mock.method(globalThis, "fetch", async (target, init) => {
+    const route = `${init.method} ${new URL(target).pathname}`;
+    if (target === url) {
+      const live = deployment.status === "live";
+      if (init.redirect === "manual") events.push(live ? "marker" : "retired");
+      return live ? new Response(change.files[0].content) : new Response("gone", { status: 404 });
+    }
+    const body = init.body && JSON.parse(init.body);
+    if (route === "POST /api/github/changes" && init.headers.Authorization === "Bearer synthetic-other") {
+      if (body.repo.name === repository.name && body.repo.owner === repository.owner) events.push("cross");
+      else if (body.repo.name !== "forbidden-control") unexpected.push("wrong cross-owner target");
+      return respond(403, { code: "repo_authority_required", message: "Not allowed" });
+    }
+    if (init.headers.Authorization !== "Bearer synthetic") unexpected.push("wrong actor");
+    switch (route) {
+      case `GET /api/deployments/${app}`:
+        return respond(404, { code: "deployment_not_found", message: "No app" });
+      case PRICE_READ: return respond(...DEPLOY_PRICE);
+      case "POST /api/deployments/sources":
+        events.push("upload unavailable");
+        return respond(404, { code: "uploads_unavailable", message: "Upload unavailable" });
+      case "POST /api/github/hosted-repositories":
+        events.push("repository");
+        if (body.name !== app) unexpected.push("wrong repository");
+        repository = { ...repo, owner: "sandbox", default_branch: "main" };
+        return respond(201, { repository });
+      case "POST /api/github/changes":
+        events.push("commit");
+        if (body.repo.name !== name || body.repo.owner !== "sandbox") unexpected.push("wrong commit target");
+        if (refuseCommit) return respond(403, { code: "repo_authority_required", message: "Not allowed" });
+        change = body;
+        return respond(201, { branch: body.branch, commit_sha: commit, base_sha: "c".repeat(40) });
+      case "POST /api/deployments":
+        events.push("deploy");
+        request = body;
+        deployment = { id, app_name: body.app_name, status: "live", run_id: run, url, outcome,
+          source: { type: "repository", repository_url: body.repo_url }, billing: { state: "active" } };
+        return respond(202, { id, app_name: app, status: "deploying", run_id: run });
+      case `GET /api/deployments/${id}`:
+        events.push(deployment.billing.state);
+        return respond(200, { deployment });
+      case `GET /api/deployments/runs/${run}`:
+        return respond(200, { public_status: "live", url, outcome });
+      case "GET /api/github/hosted-repositories":
+        return respond(200, { repositories: [repository], truncated: false });
+      case "POST /v1/deployment-approvals":
+        events.push("approve");
+        if (body.action.fingerprint !== `${repo.full_name}:${repo.id}`) unexpected.push("wrong approval");
+        return respond(201, { approval_id: "approval" });
+      case `POST /api/github/hosted-repositories/${name}/deletion`:
+        events.push("queue");
+        queued = body.repository_id === repo.id && init.headers["X-Varity-Approval-Id"] === "approval";
+        return respond(202, { status: "pending" });
+      case `DELETE /api/deployments/${id}`:
+        events.push("delete");
+        if (queued) repository = undefined;
+        deployment = { id, app_name: app, status: "deleted", run_id: removal, outcome, billing: { state: "stopped" } };
+        return respond(202, { status: "deleting", run_id: removal });
+      case `GET /api/deployments/runs/${removal}`:
+        return respond(200, { public_status: "deleted", outcome });
+      default:
+        unexpected.push(route);
+        return respond(400, { code: "unexpected" });
+    }
+  });
+  const server = createVarityServer({ credentialProvider: async () => "synthetic" });
+  const client = new Client({ name: "r1-sdk", version: "1" }, { capabilities: {} });
+  const [local, peer] = InMemoryTransport.createLinkedPair();
+  t.after(async () => { await client.close(); await server.close(); });
+  await server.connect(local);
+  await client.connect(peer);
+  const expected = { ...artifact, version: VERSION };
+  const result = await runJourney({
+    client, expected, folder: { app, marker, path: dir },
+    attest: () => ({ ...expected, owner, other, synthetic: true, isolated: true, stdio: true, noDialog: true }),
+    clock: { now: () => 0, sleep: () => { throw Error("unexpected polling"); } },
+    consent({ permission, price }) { terms.push(price); events.push(permission); return true; },
+    inventory() {
+      if (repository && !deployment) events.push("orphan");
+      return { owner, authoritative: true, fresh: true, complete: true, consistent: true,
+        exclusive: true, truncated: false, deployments: deployment ? [deployment] : [],
+        repositories: repository ? [repository] : [] };
+    },
+    async probe(target, init) {
+      const response = await fetch(target, init);
+      return { url: target, fresh: init.cache === "no-store", redirected: response.redirected,
+        status: response.status, body: await response.text() };
+    },
+    async crossCheck(copy, signal) {
+      if (copy.id !== repo.id) unexpected.push("wrong cross-owner id");
+      const check = async name => {
+        const reply = await fetch("https://gateway.invalid/api/github/changes", {
+          method: "POST", signal, headers: { Authorization: "Bearer synthetic-other",
+            "Content-Type": "application/json", "Idempotency-Key": `cross-${name}` },
+          body: JSON.stringify({ ...change, repo: { owner: "sandbox", name } }),
+        });
+        return { status: reply.status, body: await reply.json() };
+      };
+      return { ...copy, owner: other, reference: await check("forbidden-control"), response: await check(copy.name) };
+    },
+  });
+  assert.deepEqual(unexpected, []);
+  assert.equal(terms.length, 2);
+  assert.deepEqual(terms[0], terms[1]);
+  assert.equal(terms[0].static_site_monthly_usd, DEPLOY_PRICE[1].monthly_max_usd);
+  if (!refuseCommit) {
+    assert.deepEqual(change.files, [{ path: "index.html", content: marker, encoding: "utf-8" }]);
+    assert.deepEqual(request, { app_name: app, repo_url: source.repository_url, commit, source: "mcp" });
+    assert.equal(deployment.billing.state, "stopped");
+    assert.equal(repository, undefined);
+  }
+  return { events, result };
+}
+
+const permissions = ["confirm_upload", "upload unavailable", "confirm_private_copy"];
+test("SDK local server deploys the marker privately and verifies stopped billing and retirement", async t => {
+  const { events, result } = await sdkJourney(t, false);
+  assert.deepEqual(result, { ok: true, recoveryRequired: false });
+  assert.deepEqual(events, [...permissions, "repository", "commit", "deploy", "active", "marker", "cross",
+    "active", "approve", "queue", "delete", "stopped", "retired"]);
+});
+
+test("SDK local server reports a refused commit and leaves the orphan for recovery", async t => {
+  const { events, result } = await sdkJourney(t, true);
+  assert.deepEqual(result, { ok: false, stage: "create", recoveryRequired: true });
+  assert.deepEqual(events, [...permissions, "repository", "commit", "orphan"]);
+});
 
 function fixture() {
   const calls = [], events = [];
