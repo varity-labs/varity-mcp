@@ -2,7 +2,7 @@
  * Creates are idempotent end to end. Templates go through the public API
  * (`GET /api/templates[/:id]`, `POST /api/templates/:id/deploy`) with no
  * varitykit child process; template deploy, deploy and redeploy each send a
- * per-call Idempotency-Key, and a 504 `deploy_acceptance_unconfirmed` is
+ * per-call Idempotency-Key, and only for creates a 504 `deploy_acceptance_unconfirmed` is
  * followed by exactly one resend with the same key (gateway #857: an unkeyed
  * retry is a second deployment). Keys are never derived from content
  * (REGRESSIONS-LEDGER R839).
@@ -19,7 +19,7 @@ process.env.VARITY_DEPLOY_KEY = "deploy-key";
 const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
 const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
 const { createVarityServer } = await import("../dist/server.js");
-const { DEPLOY_PRICE, PRICE_READ, runningApp, withAgreement } = await import("./fixtures/priced-deploy.mjs");
+const { APP_ID, RESTART_PATH, DEPLOY_PRICE, PRICE_READ, runningApp, withAgreement } = await import("./fixtures/priced-deploy.mjs");
 
 const RUN_ID = "19c9f0b2-5ffa-4391-a096-dd964787f929";
 const TEMPLATE = { id: "demo", name: "Demo", private: false, required_env: [], requiredEnv: [], pricing: { monthlyUsd: 14 }, certification: { state: "certified" } };
@@ -173,19 +173,20 @@ test("varity_deploy: an Idempotency-Key and one resend with the same key after 5
   assert.equal(out.success, true);
 });
 
-test("varity_redeploy: an Idempotency-Key and one resend with the same key after 504", async () => {
+test("varity_redeploy: a 504 is unconfirmed even with a key; never resend", async () => {
   const { out, calls } = await callTool({
     "GET /api/deployments/my-api": [runningApp("dynamic")],
-    "POST /api/deployments/d1/redeploy": [UNCONFIRMED, ACCEPTED],
+    [`POST ${RESTART_PATH}`]: [UNCONFIRMED, ACCEPTED],
     [RUN_ROUTE]: [[200, { public_status: "deploying" }]],
   }, "varity_redeploy", { name: "my-api" });
   assert.equal(posts(calls, "POST /api/deployments/my-api/redeploy").length, 0);
-  const sent = posts(calls, "POST /api/deployments/d1/redeploy");
-  assert.equal(sent.length, 2);
+  const sent = posts(calls, `POST ${RESTART_PATH}`);
+  assert.equal(sent.length, 1);
   const key = sent[0].init.headers["Idempotency-Key"];
   assert.match(key, /^[A-Za-z0-9._:-]{8,160}$/);
-  assert.equal(sent[1].init.headers["Idempotency-Key"], key);
-  assert.equal(out.success, true);
+  assert.equal(out.error.code, "deploy_acceptance_unconfirmed");
+  assert.match(out.error.suggestion, /Do not repeat/);
+  assert.ok(out.error.suggestion.includes(APP_ID));
 });
 
 test("any other failure is not resent", async () => {

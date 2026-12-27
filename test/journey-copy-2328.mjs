@@ -222,7 +222,7 @@ test("own-volume preflight refuses unpriced restarts and settings, and every rep
   ]) {
     const calls = [];
     const out = await call(tool, args, {
-      "/api/deployments/shop": [200, { deployment: { id: "shop", status: "live", own_volume: true } }],
+      "/api/deployments/shop": [200, { deployment: { id: "826458fc-4ebb-4429-9f4f-22963c031b48", status: "live", own_volume: true } }],
     }, calls);
     assert.equal(out.error?.code, tool === "varity_deploy" ? "OWN_VOLUME_UNSUPPORTED" : "APP_NOT_READ", JSON.stringify(out));
     assert.deepEqual(calls, [["GET", "/api/deployments/shop"]]);

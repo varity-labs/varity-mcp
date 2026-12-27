@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { tempDir } from "./helpers/tmp.mjs";
+import { APP_ID, RESTART_PATH } from "./fixtures/priced-deploy.mjs";
 
 process.env.VARITY_GATEWAY_URL = "https://gw.test";
 process.env.VARITY_DEPLOY_KEY = "deploy-key";
@@ -65,7 +66,7 @@ async function call(name, args, routes = {}, { dialog, server } = {}) {
 const DATABASE = [{ service: "postgres", storage_gb: 3, monthly_amount_usd: 0.47 }];
 const PAID = { state: "active", fixed_monthly_cost_usd: 14 };
 const live = (billing, extra = {}) => [200, { deployment: {
-  id: "d1", app_name: "acme-app", status: "live", runtime: "dynamic", membership: "registry_durable", public_url: "https://acme-app.varity.app",
+  id: APP_ID, app_name: "acme-app", status: "live", runtime: "dynamic", membership: "registry_durable", public_url: "https://acme-app.varity.app",
   resource_profile: { attached_resources: [] }, billing, ...extra,
 } }];
 
@@ -279,7 +280,7 @@ test("R7 static: unknown dynamic components, missing rank or missing uplift neve
 test("R7 static: a restart reports the gateway remedy, not a missing server price", async () => {
   const result = await call("varity_redeploy", { name: "acme-app" }, {
     ...siteRoutes(0),
-    "POST /api/deployments/d1/redeploy": () => [409, { code: "restart_unavailable", message: "No restart." }],
+    [`POST ${RESTART_PATH}`]: () => [409, { code: "restart_unavailable", message: "No restart." }],
   });
   assert.equal(result.out.error.code, "restart_unavailable");
   assert.match(result.out.error.suggestion, /varity_deploy again with the same app_name/);

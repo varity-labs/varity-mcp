@@ -13,6 +13,7 @@ process.env["VARITY_API_KEY"] = "api-key";
 process.env["VARITY_DEPLOY_KEY"] = "deploy-key";
 
 const api = await import("../dist/utils/public-api.js");
+const id = "ad79c113-aeb1-45fa-b703-0180dab28fea";
 
 function stubFetch(status, payload) {
   const calls = [];
@@ -34,6 +35,30 @@ async function oneCall(status, payload, run) {
   } finally {
     stub.restore();
   }
+}
+
+for (const [method, suffix, write] of [
+  ["POST", "redeploy", api.redeploy],
+  ["PATCH", "env", (target) => api.updateDeploymentEnv(target, { MODE: "test" })],
+]) {
+  test(`${method} restart rejects malformed IDs before sending`, async () => {
+    const stub = stubFetch(202, {});
+    try {
+      for (const bad of [".", "..", "%2e%2e", "shop", ` ${id}`, `${id}\n`, id.toUpperCase(), id.replaceAll("-", ""), [id]]) {
+        await assert.rejects(write(bad), { code: "INVALID_DEPLOYMENT_ID" });
+      }
+      assert.equal(stub.calls.length, 0);
+    } finally { stub.restore(); }
+  });
+  test(`${method} restart cannot redirect, fall back or confirm by resending`, async () => {
+    for (const [status, code] of [[307, "redirect"], [308, "redirect"], [404, "not_found"],
+      [409, "deployment_identity_mismatch"], [504, "deploy_acceptance_unconfirmed"]]) {
+      const { url, init } = await oneCall(status, { code }, () => assert.rejects(write(id), { code }));
+      assert.equal(url, `https://gw.test/api/deployments/by-id/${id}/${suffix}`);
+      assert.equal(init.method, method);
+      assert.equal(init.redirect, "error");
+    }
+  });
 }
 
 test("every call carries VARITY_DEPLOY_KEY before the legacy VARITY_API_KEY", async () => {
@@ -58,8 +83,8 @@ test("deployment lifecycle routes and bodies match the gateway", async () => {
   assert.equal(del.init.method, "DELETE");
   assert.equal(del.body, undefined);
 
-  const re = await oneCall(202, { run_id: "r" }, () => api.redeploy("d-1"));
-  assert.equal(re.url, "https://gw.test/api/deployments/d-1/redeploy");
+  const re = await oneCall(202, { run_id: "r" }, () => api.redeploy(id));
+  assert.equal(re.url, `https://gw.test/api/deployments/by-id/${id}/redeploy`);
   assert.equal(re.init.method, "POST");
 
   const run = await oneCall(200, { public_status: "failed", outcome: { stage: "build" } }, () => api.getRun("r-1"));
@@ -97,7 +122,7 @@ test("an unreachable gateway is reported as unreachable, never as success", asyn
   const original = globalThis.fetch;
   globalThis.fetch = async () => { throw new TypeError("fetch failed"); };
   try {
-    await assert.rejects(api.redeploy("d-1"), (err) => err.code === "VARITY_API_UNREACHABLE");
+    await assert.rejects(api.redeploy(id), (err) => err.code === "VARITY_API_UNREACHABLE");
   } finally {
     globalThis.fetch = original;
   }

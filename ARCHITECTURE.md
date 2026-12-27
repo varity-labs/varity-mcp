@@ -51,10 +51,9 @@ flowchart LR
   SERVER --> TELEMETRY[Secret-safe telemetry] --> OTLP[Configured OTLP/error endpoints]
 ```
 
-Deployment-lifecycle mutations (deploy, template deploy, delete, redeploy) and
-the template catalog reach the downstream control plane through the
-public-interface client; only the migration preview runs `varitykit`. Local build, dependency, browser, development-server, and
-repository helpers remain local adapters, as the routing table below records.
+Deployment writes and the template catalog use the public client. Only
+migration preview runs `varitykit`. Build, dependency, browser, dev-server
+and repository helpers stay local.
 A durable run or owner-scoped read proves lifecycle state. Only fresh
 `serving_status` proves Live or Not responding. Missing or expired evidence
 is Unverified. Deletion suppresses Live immediately.
@@ -90,10 +89,10 @@ The registry is `src/toolsets/local.ts` (stdio, 31 tools) and `src/toolsets/remo
 | Deploy a folder by upload (stdio) | `varity_deploy` | `src/tools/pack.ts`, `src/utils/source-archive.ts` | `POST /api/deployments/sources`, `PUT <upload_url>` | Explicit `path` only; secret paths stay local; the key goes only to a `/api/` upload URL |
 | Deploy a folder as a private copy (stdio) | `varity_deploy` | `src/tools/deploy-private-copy.ts` | `/api/github/hosted-repositories`, `/api/github/changes`, `/v1/deployment-approvals` | Caps and deadlines are checked before any call; a same-name live app needs replace consent |
 | Status, logs, metrics, card | `varity_deploy_status`, `varity_deploy_logs`, `varity_deployment_metrics`, `varity_show_deployment` (hosted) | `src/tools/deploy-status.ts`, `deploy-logs.ts`, `deployment-metrics.ts`, `show-deployment.ts` | `GET /api/deployments/:id`, `/:id/logs`, `/:id/metrics`, `/runs/:id`, `/runs/:id/logs` | Terminal runs end Deploying. First failure: Failed. Failed updates with `active_release_id` keep the prior release and evidence. Unknown: `null` or `"unavailable"`. |
-| Delete and redeploy | `varity_delete_deployment`, `varity_redeploy` | `src/tools/delete-deployment.ts`, `redeploy.ts` | `DELETE /api/deployments/:id`, `POST .../redeploy` | Queue private copy removal first; never block delete. `source_copy` reports missing or unread copies. Own volume: restart in place with consent, never replace |
+| Delete and redeploy | `varity_delete_deployment`, `varity_redeploy` | `src/tools/delete-deployment.ts`, `redeploy.ts` | `DELETE /api/deployments/:id`, `POST /api/deployments/by-id/:id/redeploy` | Queue private copy removal first; never block delete. `source_copy` reports missing or unread copies. Own volume: restart in place with consent, never replace |
 | CPU and GPU VMs | `varity_machines_*` | `src/tools/machines.ts` | `POST /api/pricing/machine-quote`, `/api/machines` | Track the accepted `operation_id` and wait for billing to stop. Access remains unverified without termination proof |
 | Templates | `varity_list_templates`, `varity_template_info`, `varity_deploy_template` (+ 3 `*_agent` aliases) | `src/tools/agent.ts`, `env-file.ts` | `/api/templates`, `/api/templates/:id/deploy` | Private templates are refused; required env comes from the project's `.env` |
-| App settings and domains (stdio) | `varity_set_env`, `varity_domain_*` | `src/tools/set-env.ts`, `domain.ts`, `src/utils/redact.ts` | `PATCH /api/deployments/:id/env`, `/api/deployments/:id/domain` | Values never pass through chat or output (`withoutValues`) |
+| App settings and domains (stdio) | `varity_set_env`, `varity_domain_*` | `src/tools/set-env.ts`, `domain.ts`, `src/utils/redact.ts` | `PATCH /api/deployments/by-id/:id/env`, `/api/deployments/:id/domain` | Values never pass through chat or output (`withoutValues`) |
 | Price and balance | `varity_cost_calculator`, `varity_balance` | `src/tools/cost-calculator.ts`, `balance.ts` | `GET /api/pricing`, `GET /api/credits/balance` | Served fields and words, USD only; a failed read is unavailable |
 | Docs, migration, local tools | `varity_search_docs`, `varity_migrate`, build/install/browser/dev server/create repo, login/logout/doctor | `src/tools/search-docs.ts`, `migrate.ts`, the matching `src/tools/*.ts` | `llms-full.txt`, `varitykit`, local processes | Local tools act on the invoking user's machine and credentials |
 
@@ -200,10 +199,9 @@ or release state.
 
 - CLI command failures return normalized stdout, stderr, and an exit code;
   tools convert that result into the shared MCP error shape.
-- Deploy, template deploy and redeploy send an `Idempotency-Key` generated per
-  call, never derived from the request. A 504 `deploy_acceptance_unconfirmed`
-  is resent exactly once with the same key; any other failure, or a second
-  504, is returned unchanged.
+- Generate `Idempotency-Key` per call, never from content. Only creates
+  confirm 504 `deploy_acceptance_unconfirmed` once with the same key.
+  Never resend either restart: the gateway keys each request separately.
 - `askBeforePaying` (`src/utils/ask-user.ts`) gates paid actions in `varity_deploy`,
   `varity_deploy_template`, `varity_deploy_agent`, `varity_machines_create` and
   restarts before create or upload. Form clients ask even with `confirm: true`.
@@ -242,9 +240,12 @@ or release state.
   unlike Redis. Own volume (`own_volume` or positive profile storage) blocks
   replacement. Saved-release POST and settings PATCH restart in place after
   downtime, data preservation and price/hold consent. The server bars command
-  changes. On 409 wait only if retryable. Writes and ambiguous PATCH reads use
-  `operation_deployment_id ?? id`, never the name. Status cannot prove delivery;
-  never resend.
+  changes. Both writes use `by-id` only, with `operation_deployment_id ?? id`
+  checked as a lowercase dashed UUID before consent and URL construction
+  (`src/utils/exact-deployment.ts`). No redirects or fallback: stop on 404 or
+  409 `deployment_identity_mismatch`. For other 409s wait only if retryable.
+  After ambiguous PATCH, read status by the approved ID, never the name.
+  Status cannot prove delivery.
 - No deploy or template replaces a live app name without consent: the
   `replaceQuestion` (after the local caps, before the first request) goes
   through `askBeforePaying`. It reads the app under the gateway's

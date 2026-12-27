@@ -1,7 +1,7 @@
 /**
  * P9-ENV (plan rev 9, V9-1..V9-4, V9-14): varity_set_env reads values only
  * from the project's own .env (inside the project folder after symlinks are
- * resolved), sends all keys in ONE PATCH /api/deployments/:id/env without
+ * resolved), sends all keys in ONE PATCH /api/deployments/by-id/:id/env without
  * `replace`, never retries, says the app restarts, and no value ever reaches
  * a response, an error, stderr or telemetry. Template deploy takes required
  * env the same way; both paths share one value scrub (`withoutValues`).
@@ -12,6 +12,7 @@ import { pathToFileURL } from "node:url";
 import { join } from "node:path";
 import { test } from "node:test";
 import { tempDir } from "./helpers/tmp.mjs";
+import { APP_ID, PATCH_ENV } from "./fixtures/priced-deploy.mjs";
 
 process.env.VARITY_GATEWAY_URL = "https://gw.test";
 process.env.VARITY_DEPLOY_KEY = "api-key";
@@ -44,7 +45,7 @@ function project(files) {
  */
 async function run(name, args, routes, { roots = [WORKSPACE], elicit } = {}) {
   // set_env reads the app first (J-19); a running app unless the test says otherwise.
-  routes = { "GET /api/deployments/shop": [200, { deployment: { id: "shop", runtime: "dynamic", status: "live", billing: { state: "active", fixed_monthly_cost_usd: 7, billing_basis: "paid" } } }], ...routes };
+  routes = { "GET /api/deployments/shop": [200, { deployment: { id: APP_ID, runtime: "dynamic", status: "live", billing: { state: "active", fixed_monthly_cost_usd: 7, billing_basis: "paid" } } }], ...routes };
   const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();
   await createVarityServer().connect(serverSide);
   const capabilities = { ...(roots ? { roots: {} } : {}), ...(elicit ? { elicitation: {} } : {}) };
@@ -89,7 +90,7 @@ async function run(name, args, routes, { roots = [WORKSPACE], elicit } = {}) {
 const RESTART =
   "Your app restarts to use the new settings. The app may be away for a short time. It costs up to $7.00/month, as now. If the app has a database, its data is kept. " +
   "Varity holds one month's price from your balance ($7.00) and releases what you do not use, usually within 30 minutes after the app stops.";
-const ACCEPTED = [202, { id: "d1", status: "redeploying", run_id: "run-1", env: { keys: ["API_KEY", "OTHER"], count: 2 } }];
+const ACCEPTED = [202, { id: APP_ID, status: "redeploying", run_id: "run-1", env: { keys: ["API_KEY", "OTHER"], count: 2 } }];
 const ENV_TEXT = `# settings\nexport API_KEY=${SECRET}\nOTHER="${OTHER.replace(/"/g, '\\"')}"\nUNUSED=nope\n`;
 
 function assertNoValues(result) {
@@ -103,8 +104,8 @@ test("volume settings: only approved names are merged once and acceptance points
   const result = await run("varity_set_env", {
     deployment: "shop", path: project({ ".env": ENV_TEXT }), keys: ["API_KEY"], agreed_monthly_max_usd: 7,
   }, {
-    "GET /api/deployments/shop": [200, { deployment: { id: "shop", runtime: "dynamic", own_volume: true, billing: { state: "active", fixed_monthly_cost_usd: 7 } } }],
-    "PATCH /api/deployments/shop/env": ACCEPTED,
+    "GET /api/deployments/shop": [200, { deployment: { id: APP_ID, runtime: "dynamic", own_volume: true, billing: { state: "active", fixed_monthly_cost_usd: 7 } } }],
+    [PATCH_ENV]: ACCEPTED,
   });
   assert.deepEqual(result.calls.map(c => c.method), ["GET", "PATCH"]);
   assert.deepEqual(result.calls[1].body, { env: { API_KEY: SECRET } });
@@ -117,7 +118,7 @@ test("volume settings: only approved names are merged once and acceptance points
 test("one PATCH with all requested keys, merge only, says the app restarts; values never echoed", async () => {
   const dir = project({ ".env": ENV_TEXT });
   const result = await run("varity_set_env", { deployment: "shop", path: dir, keys: ["API_KEY", "OTHER"] }, {
-    "PATCH /api/deployments/shop/env": ACCEPTED,
+    [PATCH_ENV]: ACCEPTED,
   });
   const patches = result.calls.filter((call) => call.method === "PATCH");
   assert.equal(patches.length, 1);
@@ -131,7 +132,7 @@ test("one PATCH with all requested keys, merge only, says the app restarts; valu
 test("a gateway error that echoes a value comes back redacted", async () => {
   const dir = project({ ".env": ENV_TEXT });
   const result = await run("varity_set_env", { deployment: "shop", path: dir, keys: ["API_KEY", "OTHER"] }, {
-    "PATCH /api/deployments/shop/env": [400, { code: "invalid_env", message: `bad value ${SECRET} and ${OTHER}`, action: `retry with ${SECRET}` }],
+    [PATCH_ENV]: [400, { code: "invalid_env", message: `bad value ${SECRET} and ${OTHER}`, action: `retry with ${SECRET}` }],
   });
   assert.equal(result.out.success, false);
   assert.equal(result.out.error.code, "invalid_env");
@@ -142,8 +143,8 @@ test("a gateway error that echoes a value comes back redacted", async () => {
 test("a 5xx env_update_failed may have arrived: status read, never resent, values scrubbed", async () => {
   const dir = project({ ".env": ENV_TEXT });
   const result = await run("varity_set_env", { deployment: "shop", path: dir, keys: ["API_KEY"] }, {
-    "PATCH /api/deployments/shop/env": [502, { code: "env_update_failed", message: `rejected ${SECRET}`, action: "retry later" }],
-    "GET /api/deployments/shop": [200, { deployment: { id: "shop", status: "live", billing: { state: "active", fixed_monthly_cost_usd: 7 } } }],
+    [PATCH_ENV]: [502, { code: "env_update_failed", message: `rejected ${SECRET}`, action: "retry later" }],
+    [`GET /api/deployments/${APP_ID}`]: [200, { deployment: { id: APP_ID, status: "live" } }],
   });
   assert.equal(result.out.error.code, "ENV_UPDATE_UNCONFIRMED");
   assert.equal(result.calls.filter((call) => call.method === "PATCH").length, 1);
@@ -154,7 +155,7 @@ test("a 5xx env_update_failed may have arrived: status read, never resent, value
 test("ordinary values like true or 3000 are scrubbed from strings without breaking the JSON", async () => {
   const dir = project({ ".env": "DEBUG=true\nPORT=3000\n" });
   const result = await run("varity_set_env", { deployment: "shop", path: dir, keys: ["DEBUG", "PORT"] }, {
-    "PATCH /api/deployments/shop/env": [202, { id: "shop", status: "redeploying", run_id: "run-1", env: { keys: ["DEBUG", "PORT"], count: 2 } }],
+    [PATCH_ENV]: [202, { id: APP_ID, status: "redeploying", run_id: "run-1", env: { keys: ["DEBUG", "PORT"], count: 2 } }],
   });
   assert.equal(result.out.success, true, "valid JSON with a real boolean");
   assert.equal(result.out.data.count, 2);
@@ -164,12 +165,12 @@ test("ordinary values like true or 3000 are scrubbed from strings without breaki
 test("a timeout is never resent: the tool reads the status instead", async () => {
   const dir = project({ ".env": ENV_TEXT });
   const result = await run("varity_set_env", { deployment: "shop", path: dir, keys: ["API_KEY"] }, {
-    "PATCH /api/deployments/shop/env": "timeout",
-    "GET /api/deployments/shop": [200, { deployment: { id: "shop", status: "redeploying", billing: { state: "active", fixed_monthly_cost_usd: 7 } } }],
+    [PATCH_ENV]: "timeout",
+    [`GET /api/deployments/${APP_ID}`]: [200, { deployment: { id: APP_ID, status: "redeploying" } }],
   });
   assert.equal(result.out.error.code, "ENV_UPDATE_UNCONFIRMED");
   assert.equal(result.calls.filter((call) => call.method === "PATCH").length, 1);
-  assert.ok(result.calls.some((call) => call.method === "GET" && call.path === "/api/deployments/shop"));
+  assert.ok(result.calls.some((call) => call.method === "GET" && call.path === `/api/deployments/${APP_ID}`));
   assert.match(result.out.error.message, /redeploying/);
   assert.match(result.out.error.suggestion, /Do not send the settings again\. .*status alone cannot confirm/);
   assertNoValues(result);
@@ -178,7 +179,7 @@ test("a timeout is never resent: the tool reads the status instead", async () =>
 test("an approval requirement is said plainly (VARITY_DESTRUCTIVE_APPROVAL_REQUIRED on)", async () => {
   const dir = project({ ".env": ENV_TEXT });
   const result = await run("varity_set_env", { deployment: "shop", path: dir, keys: ["API_KEY"] }, {
-    "PATCH /api/deployments/shop/env": [403, { code: "approval_required", message: "needs X-Varity-Approval-Id", action: "POST /v1/deployment-approvals" }],
+    [PATCH_ENV]: [403, { code: "approval_required", message: "needs X-Varity-Approval-Id", action: "POST /v1/deployment-approvals" }],
   });
   assert.equal(result.out.error.code, "approval_required");
   assert.match(result.out.error.message, /approval/);
@@ -215,7 +216,7 @@ test("only .env files inside the project folder are a value source", async () =>
     assertNoValues(result);
   }
   const local = await run("varity_set_env", { deployment: "shop", path: dir, keys: ["API_KEY"], env_file: ".env.local" }, {
-    "PATCH /api/deployments/shop/env": ACCEPTED,
+    [PATCH_ENV]: ACCEPTED,
   });
   assert.equal(local.out.success, true, ".env.<name> is a value source");
 });
@@ -308,7 +309,7 @@ test("a project folder outside the client's roots is refused; with no roots, onl
 test("the user confirms key names and the app before anything is sent", async () => {
   const dir = project({ ".env": ENV_TEXT });
   const args = { deployment: "shop", path: dir, keys: ["API_KEY", "OTHER"] };
-  const routes = { "PATCH /api/deployments/shop/env": ACCEPTED };
+  const routes = { [PATCH_ENV]: ACCEPTED };
 
   const declined = await run("varity_set_env", args, routes, { elicit: { action: "decline" } });
   assert.equal(declined.out.error.code, "ENV_NOT_CONFIRMED");
@@ -338,7 +339,7 @@ test("the user confirms key names and the app before anything is sent", async ()
 test("J-19: a static site is told plainly it has no settings; nothing is asked or sent", async () => {
   const dir = project({ ".env": ENV_TEXT });
   const result = await run("varity_set_env", { deployment: "shop", path: dir, keys: ["API_KEY"] }, {
-    "GET /api/deployments/shop": [200, { deployment: { id: "shop", runtime: "static", status: "live" } }],
+    "GET /api/deployments/shop": [200, { deployment: { id: APP_ID, runtime: "static", status: "live" } }],
   }, { elicit: { action: "accept", content: { confirm: true } } });
   assert.equal(result.out.error.code, "STATIC_SITE_HAS_NO_SETTINGS");
   assert.match(result.out.error.message, /^shop is a static site: it is served as files, so it has no settings to change\. Settings work on apps that run a server\./);
@@ -350,19 +351,19 @@ test("J-19: a static site is told plainly it has no settings; nothing is asked o
 test("J-19, ux402 finding 12: the confirm question states the held amount from the app's served price and when it is released", async () => {
   const dir = project({ ".env": ENV_TEXT });
   const result = await run("varity_set_env", { deployment: "shop", path: dir, keys: ["API_KEY"] }, {
-    "PATCH /api/deployments/shop/env": ACCEPTED,
+    [PATCH_ENV]: ACCEPTED,
   }, { elicit: { action: "accept", content: { confirm: true } } });
   assert.equal(result.out.success, true);
   assert.equal(result.asked.length, 1);
   assert.ok(result.asked[0].includes(RESTART), result.asked[0]);
 
-  const changed = { "PATCH /api/deployments/shop/env": ACCEPTED, "GET /api/deployments/shop": [200, { deployment: { id: "shop", runtime: "dynamic", billing: { state: "active", fixed_monthly_cost_usd: 7, monthlyTotalUsdE8: "900000000" } } }] };
+  const changed = { [PATCH_ENV]: ACCEPTED, "GET /api/deployments/shop": [200, { deployment: { id: APP_ID, runtime: "dynamic", billing: { state: "active", fixed_monthly_cost_usd: 7, monthlyTotalUsdE8: "900000000" } } }] };
   const patches = async (agreed) => (await run("varity_set_env", { deployment: "shop", path: dir, keys: ["API_KEY"], ...agreed }, changed)).calls.filter((call) => call.method === "PATCH").length;
   assert.equal(await patches({}), 0, "a restart that changes the price needs the new price agreed");
   assert.equal(await patches({ agreed_monthly_max_usd: 9 }), 1);
 
   const hold = async (deployment) => (await run("varity_set_env", { deployment: "shop", path: dir, keys: ["API_KEY"], confirm: undefined }, {
-    "GET /api/deployments/shop": [200, { deployment: { id: "shop", runtime: "dynamic", ...deployment } }],
+    "GET /api/deployments/shop": [200, { deployment: { id: APP_ID, runtime: "dynamic", ...deployment } }],
   })).out.message;
   assert.match(await hold({ billing: { state: "active", fixed_monthly_cost_usd: 7, billing_basis: "free_allowance" } }), /It is free on this account, so nothing is held/);
   const attached = (size_gb) => hold({ billing: { state: "active", fixed_monthly_cost_usd: 7 }, resource_profile: { attached_resources: [{ service: "postgres", size_gb }] } });
@@ -373,7 +374,7 @@ test("J-19, ux402 finding 12: the confirm question states the held amount from t
 test("J-19: a gateway 409 refusal is mapped to plain words with no 'retry later'", async () => {
   const dir = project({ ".env": ENV_TEXT });
   const result = await run("varity_set_env", { deployment: "shop", path: dir, keys: ["API_KEY"] }, {
-    "PATCH /api/deployments/shop/env": [409, { code: "env_update_failed", message: "Durable environment update was rejected.", action: "retry later", retryable: false }],
+    [PATCH_ENV]: [409, { code: "env_update_failed", message: "Durable environment update was rejected.", action: "retry later", retryable: false }],
   });
   assert.equal(result.out.error.code, "env_update_failed");
   assert.match(result.out.error.message, /did not change the settings on shop/);

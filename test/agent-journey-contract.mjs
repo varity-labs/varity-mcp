@@ -18,7 +18,7 @@ delete process.env["VARITY_API_KEY"];
 const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
 const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
 const { createVarityServer } = await import("../dist/server.js");
-const { DEPLOY_PRICE, withAgreement, runningApp } = await import("./fixtures/priced-deploy.mjs");
+const { DEPLOY_PRICE, withAgreement, runningApp, RESTART_PATH } = await import("./fixtures/priced-deploy.mjs");
 const api = await import("../dist/utils/public-api.js");
 
 const payload = (response) => JSON.parse(response.content[0].text);
@@ -334,7 +334,7 @@ test("redeploy on a static app says what redeploy restarts and how to ship, neve
     [409, { code: "restart_unavailable", message: "This deployment cannot be restarted from saved configuration.", action: "Redeploy re-applies the saved configuration when a restart is not possible.", retryable: false }],
     [501, { code: "restart_unavailable", message: "A verified app restart is not available yet.", retryable: false }],
   ]) {
-    const { out } = await call({ "/api/deployments/site-1": runningApp("static"), "/api/deployments/d1/redeploy": [status, body] }, "varity_redeploy", { name: "site-1" });
+    const { out } = await call({ "/api/deployments/site-1": runningApp("static"), [RESTART_PATH]: [status, body] }, "varity_redeploy", { name: "site-1" });
     assert.equal(out.error.code, body.code);
     assert.match(out.error.message, /restarts dynamic and container apps only/);
     assert.match(out.error.suggestion, /static site/);
@@ -349,11 +349,11 @@ test("redeploy on a static app says what redeploy restarts and how to ship, neve
   assert.match(description, /static site/);
 });
 
-test("a retryable redeploy refusal keeps its retry guidance", async () => {
+test("a 503 on restart is unconfirmed even with retry guidance", async () => {
   const { out } = await call({
-    "/api/deployments/api-1": runningApp("dynamic"), "/api/deployments/d1/redeploy": [503, { code: "restart_unavailable", message: "The restart could not be accepted right now.", action: "Retry in a moment.", retryable: true }],
+    "/api/deployments/api-1": runningApp("dynamic"), [RESTART_PATH]: [503, { code: "restart_unavailable", message: "The restart could not be accepted right now.", action: "Retry in a moment.", retryable: true }],
   }, "varity_redeploy", { name: "api-1" });
-  assert.equal(out.error.suggestion, "Retry in a moment.");
+  assert.match(out.error.suggestion, /Do not repeat.*varity_deploy_status/);
 });
 
 test("an unpriced template reads 'price unavailable' in list and info, and is not deployed", async () => {

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
+import { APP_ID, PATCH_ENV, RESTART_PATH } from "./fixtures/priced-deploy.mjs";
 
 process.env.VARITY_GATEWAY_URL = "https://gw.test";
 process.env.VARITY_DEPLOY_KEY = "deploy-key";
@@ -284,8 +285,8 @@ async function endedCall(name, args, route, afterYes) {
     const { pathname, search } = new URL(url);
     const sent = `${init.method ?? "GET"} ${pathname}${search}`;
     calls.push(sent);
-    const [status, body] = { ...PRICES, "GET /api/deployments/shop": [200, { deployment: { id: "shop", runtime: "dynamic", status: "live", billing: { state: "active", fixed_monthly_cost_usd: 14 } } }],
-      "PATCH /api/deployments/shop/env": PRICES[CREATE] }[sent] ?? [404, { code: "not_found" }];
+    const [status, body] = { ...PRICES, "GET /api/deployments/shop": [200, { deployment: { id: APP_ID, runtime: "dynamic", status: "live", billing: { state: "active", fixed_monthly_cost_usd: 14 } } }],
+      [PATCH_ENV]: PRICES[CREATE] }[sent] ?? [404, { code: "not_found" }];
     return { ok: status < 300, status, json: async () => body };
   };
   try {
@@ -308,7 +309,7 @@ for (const afterYes of [false, true]) {
     const sent = {};
     try {
       for (const [tool, args, create] of PAID_CREATES) sent[tool] = await endedCall(tool, args, create, afterYes);
-      sent.varity_set_env = await endedCall("varity_set_env", { deployment: "shop", path: dir, keys: ["API_KEY"] }, "PATCH /api/deployments/shop/env", afterYes);
+      sent.varity_set_env = await endedCall("varity_set_env", { deployment: "shop", path: dir, keys: ["API_KEY"] }, PATCH_ENV, afterYes);
     } finally {
       rmSync(dir, { recursive: true });
     }
@@ -412,11 +413,11 @@ test("the confirming resend after a 504 is not sent once the client has ended th
   }
 });
 
-const RESTART = "POST /api/deployments/d1/redeploy";
+const RESTART = `POST ${RESTART_PATH}`;
 test("varity_redeploy says what the new run holds, from the app's served price", async () => {
   const { out } = await call("varity_redeploy", { name: "acme-app" }, {
     [RESTART]: PRICES[CREATE],
-    "GET /api/deployments/acme-app": [200, { deployment: { id: "d1", status: "live", resource_profile: { attached_resources: [] }, billing: { state: "active", fixed_monthly_cost_usd: 14 } } }],
+    "GET /api/deployments/acme-app": [200, { deployment: { id: APP_ID, status: "live", resource_profile: { attached_resources: [] }, billing: { state: "active", fixed_monthly_cost_usd: 14 } } }],
   });
   assert.match(out.message, /holds one month's price from your balance \(\$14\.00\)/);
 });
@@ -424,7 +425,7 @@ test("varity_redeploy says what the new run holds, from the app's served price",
 const writes = ({ calls }) => calls.filter((route) => route.startsWith("POST "));
 test("varity_redeploy asks first when the app stops: with an attached database, or when that is not known", async () => {
   const routes = (app) => ({ [RESTART]: PRICES[CREATE], "GET /api/deployments/acme-app": app });
-  const app = (...attached_resources) => [200, { deployment: { id: "d1", status: "live", runtime: "dynamic", resource_profile: { attached_resources }, billing: { state: "active", fixed_monthly_cost_usd: 14 } } }];
+  const app = (...attached_resources) => [200, { deployment: { id: APP_ID, status: "live", runtime: "dynamic", resource_profile: { attached_resources }, billing: { state: "active", fixed_monthly_cost_usd: 14 } } }];
   const database = routes(app({ service: "postgres", size_gb: 10 }));
   const STOPS = /^Restart acme-app\? The app stops for a short time while it restarts\. It costs up to \$14\.00\/month, as now\. The app's data in postgres is kept\. Varity holds/;
 
@@ -440,7 +441,7 @@ test("varity_redeploy asks first when the app stops: with an attached database, 
   assert.equal(no.out.error.code, "NOT_CONFIRMED");
   assert.deepEqual(writes(no), []);
 
-  const unread = await call("varity_redeploy", { name: "acme-app" }, routes([200, { deployment: { id: "d1", status: "live", runtime: "dynamic", resource_profile: null, billing: { state: "active", fixed_monthly_cost_usd: 14 } } }]));
+  const unread = await call("varity_redeploy", { name: "acme-app" }, routes([200, { deployment: { id: APP_ID, status: "live", runtime: "dynamic", resource_profile: null, billing: { state: "active", fixed_monthly_cost_usd: 14 } } }]));
   assert.match(unread.out.message, /^Restart acme-app\? The app may be away for a short time\. .* If the app has a database, its data is kept\./);
   assert.deepEqual(writes(unread), []);
   assert.deepEqual(writes(await call("varity_redeploy", { name: "acme-app" }, routes(app({ service: "redis", size_gb: 0 })))), [RESTART], "nothing stops, nothing is asked");
@@ -459,7 +460,7 @@ test("varity_redeploy asks first when the app stops: with an attached database, 
 test("402: varity_redeploy asks when the restart changes the app's price, and confirm: true needs that price", async () => {
   const app = (monthlyTotalUsdE8) => ({
     [RESTART]: PRICES[CREATE],
-    "GET /api/deployments/acme-app": [200, { deployment: { id: "d1", status: "live", runtime: "dynamic", resource_profile: { attached_resources: [] }, billing: { state: "active", fixed_monthly_cost_usd: 7, monthlyTotalUsdE8 } } }],
+    "GET /api/deployments/acme-app": [200, { deployment: { id: APP_ID, status: "live", runtime: "dynamic", resource_profile: { attached_resources: [] }, billing: { state: "active", fixed_monthly_cost_usd: 7, monthlyTotalUsdE8 } } }],
   });
   assert.deepEqual(writes(await call("varity_redeploy", { name: "acme-app" }, app("700000000"))), [RESTART], "the same price is not asked about");
   const retry = (consent) => call("varity_redeploy", { name: "acme-app", confirm: true, ...consent }, app("900000000"));

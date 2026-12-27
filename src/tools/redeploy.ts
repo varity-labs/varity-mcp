@@ -3,12 +3,11 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { successResponse, errorResponse } from "../utils/responses.js";
 import { redeploy, VarityPublicApiError } from "../utils/public-api.js";
 import { lifecycleAcceptance } from "../utils/lifecycle-acceptance.js";
-import { INFRASTRUCTURE } from "../utils/endpoints.js";
 import { deploymentRef } from "../utils/deployment-ref.js";
 import { agreedRestartInput, askBeforePaying, changeQuestion, type Asked } from "../utils/ask-user.js";
-import { bindRestart, restartReader, restartHold, restartTargetInput, volumeRestartRefused, type RestartTerms } from "./deploy-price.js";
+import { bindRestart, restartReader, restartHold, restartIdentityRefusal, restartTargetInput, volumeRestartRefused, type RestartTerms } from "./deploy-price.js";
 
-/** `varity_redeploy` → `POST /api/deployments/:id/redeploy` through the one public-API client. */
+/** `varity_redeploy` → `POST /api/deployments/by-id/:id/redeploy` through the one public-API client. */
 export async function redeployAccepted(
   name: string,
   accepted: Awaited<ReturnType<typeof redeploy>>,
@@ -19,7 +18,7 @@ export async function redeployAccepted(
     { name, action: "redeploy", ...acceptance },
     acceptance.run_id
       ? `Restart of the last release accepted for "${name}" on the same app URL (run ${acceptance.run_id}, status ${acceptance.public_status === "live" ? "deployed" : acceptance.public_status ?? "unobserved"}). Track its terminal outcome with varity_deploy_status. ${hold}`
-      : `The restart request for "${name}" returned no run. The terminal outcome is not proven; inspect varity_deploy_status before retrying.`
+      : `The restart request for "${name}" returned no run. The terminal outcome is not proven; inspect varity_deploy_status and do not repeat the request.`
   );
 }
 
@@ -73,17 +72,13 @@ export function registerRedeployTool(server: McpServer): void {
         if (!approved) return errorResponse("APP_NOT_READ", "No deployment was identified. Nothing was sent.", "Check varity_deploy_status.");
         return await redeployAccepted(name, await redeploy(approved.deploymentId), approved.hold);
       } catch (err) {
-        if (err instanceof VarityPublicApiError && err.status === 404) {
-          return errorResponse(
-            "DEPLOYMENT_NOT_FOUND",
-            `The deployment identified for "${name}" was not found.`,
-            `Check the deployment with varity_deploy_status or at ${INFRASTRUCTURE.DASHBOARD}.`
-          );
-        }
-        if (approved?.volume && err instanceof VarityPublicApiError) {
-          if (err.status === 409) return volumeRestartRefused(err);
-          if (!err.status || err.status === 408 || err.status >= 500) {
-            return errorResponse(err.code, "The restart is unconfirmed.", "Do not repeat the request. Check varity_deploy_status first.");
+        if (approved && err instanceof VarityPublicApiError) {
+          const refused = restartIdentityRefusal(err, approved.deploymentId);
+          if (refused) return refused;
+          if (approved.volume && err.status === 409) return volumeRestartRefused(err);
+          if (!err.status || err.status === 408 || (err.status >= 500 && (approved.volume || err.status !== 501))) {
+            return errorResponse(err.code, "The restart is unconfirmed.",
+              `Do not repeat the request. Check varity_deploy_status with deployment_id "${approved.deploymentId}". Status alone cannot confirm delivery.`);
           }
         }
         if (err instanceof VarityPublicApiError && (err.status === 409 || err.status === 501)) {
@@ -99,7 +94,7 @@ export function registerRedeployTool(server: McpServer): void {
         if (err instanceof VarityPublicApiError) {
           return errorResponse(err.code, err.message, err.action ?? "Retry the redeploy request later.");
         }
-        return errorResponse("REDEPLOY_FAILED", `Could not redeploy "${name}".`, "Retry the redeploy request later.");
+        return errorResponse("REDEPLOY_FAILED", `Could not confirm the restart of "${name}".`, "Do not repeat the request. Check varity_deploy_status.");
       }
     }
   );

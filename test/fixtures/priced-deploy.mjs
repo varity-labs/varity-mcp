@@ -2,6 +2,9 @@
  * The served price every new deploy reads before it asks or creates. A stub
  * gateway answers it with this when the test routes no price of its own.
  */
+export const APP_ID = "826458fc-4ebb-4429-9f4f-22963c031b48";
+export const RESTART_PATH = `/api/deployments/by-id/${APP_ID}/redeploy`;
+export const PATCH_ENV = `PATCH /api/deployments/by-id/${APP_ID}/env`;
 export const PRICE_READ = "GET /api/pricing";
 export const DEPLOY_PRICE = [200, {
   profile: "web-app", currency: "USD", monthly_max_usd: 7, quote_scope: "account", preset: { id: "starter", name: "Starter" },
@@ -22,4 +25,4 @@ export const withAgreement = (name, args = {}) =>
     : ["varity_deploy_template", "varity_deploy_agent"].includes(name) ? { confirm: true, agreed_monthly_max_usd: 14,
       ...(args.path && args.template === "n8n" ? { agreed_env_keys: ["API_KEY"] } : {}), ...args } : args;
 /** A running app as a restart reads it: its price and billing state are served. */
-export const runningApp = (runtime) => [200, { deployment: { id: "d1", status: "live", runtime, resource_profile: { attached_resources: [] }, billing: { state: "active", fixed_monthly_cost_usd: 7 } } }];
+export const runningApp = (runtime) => [200, { deployment: { id: APP_ID, status: "live", runtime, resource_profile: { attached_resources: [] }, billing: { state: "active", fixed_monthly_cost_usd: 7 } } }];

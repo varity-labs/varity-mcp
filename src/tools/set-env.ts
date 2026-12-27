@@ -7,13 +7,13 @@ import { INFRASTRUCTURE } from "../utils/endpoints.js";
 import { withoutValues } from "../utils/redact.js";
 import { sendQuestion, ENV_KEY, projectEnvReader } from "./env-file.js";
 import { deploymentRef } from "../utils/deployment-ref.js";
-import { bindRestart, restartReader, restartTargetInput, volumeRestartRefused, type RestartTerms } from "./deploy-price.js";
+import { bindRestart, restartIdentityRefusal, restartReader, restartTargetInput, volumeRestartRefused, type RestartTerms } from "./deploy-price.js";
 import { agreedRestartInput, askBeforePaying, type Asked } from "../utils/ask-user.js";
 
 /**
  * `varity_set_env` (stdio only): reads the named settings from the project's
  * own `.env` file on the user's machine and sends them in ONE
- * `PATCH /api/deployments/:id/env` (merge, never `replace`). The change
+ * `PATCH /api/deployments/by-id/:id/env` (merge, never `replace`). The change
  * restarts the app. No value ever appears in a tool argument, response,
  * error, log or telemetry; only names and counts do. A request that may or
  * may not have arrived (timeout) is never resent: the tool reads the
@@ -82,6 +82,8 @@ async function sendEnv(deployment: string, env: Record<string, string>, keys: st
         `Set these values from the app's page in the Varity dashboard at ${INFRASTRUCTURE.DASHBOARD}.`
       );
     }
+    const refused = restartIdentityRefusal(err, deploymentId);
+    if (refused) return refused;
     if (volume && err.status === 409) return volumeRestartRefused(err, true);
     // Never pass the gateway's 4xx wording through (J-19).
     const cause = err.status === 409

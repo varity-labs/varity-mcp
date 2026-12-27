@@ -306,7 +306,7 @@ test("402 hosted: nothing paid is sent before the user agreed to the exact serve
   const PRICE = { monthly_max_usd: 7.31, quote_scope: "account", preset: { id: "starter", name: "Starter" } };
   const LARGEST = { monthly_max_usd: 56.42, preset: { id: "pro", name: "Pro" } };
   const DATABASE = { ...LARGEST, attached_services: [{ service: "postgres", storage_gb: 2, monthly_amount_usd: 0.32 }] };
-  const live = (monthly) => ({ deployment: { id: "d1", app_name: "acme-app", status: "live", runtime: "dynamic", billing: { state: "active", fixed_monthly_cost_usd: monthly, monthlyTotalUsdE8: "1900000000" }, resource_profile: { attached_resources: [] } } });
+  const live = (monthly) => ({ deployment: { id: "826458fc-4ebb-4429-9f4f-22963c031b48", app_name: "acme-app", status: "live", runtime: "dynamic", billing: { state: "active", fixed_monthly_cost_usd: monthly, monthlyTotalUsdE8: "1900000000" }, resource_profile: { attached_resources: [] } } });
   const REPO = { repo_url: "https://github.com/acme/app", app_name: "acme-app" };
   const pricing = (url) => ({ body: url.includes("services=") ? DATABASE : url.includes("preset=pro") ? LARGEST : PRICE });
   const none = { status: 404, body: { code: "deployment_not_found", message: "none" } };

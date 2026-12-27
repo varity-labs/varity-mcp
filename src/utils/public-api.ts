@@ -1,17 +1,14 @@
 /**
  * The one HTTP client for every Varity Cloud call the MCP makes.
  *
- * Every read and every lifecycle mutation (deployments and CPU machines) goes
- * through `publicApiRequest`, so auth (the credential of the current call),
- * the User-Agent, the timeout and error shape exist once. The
- * gateway attributes a create by its body `source` field
- * (`deploymentOperationSurfaceForCreate`), so `createDeployment` sets
- * `source: "mcp"`.
+ * `publicApiRequest` owns auth, User-Agent, timeouts and error shape.
+ * The gateway attributes creates by `source: "mcp"`.
  */
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import { INFRASTRUCTURE } from "./endpoints.js";
+import { isDeploymentId } from "./exact-deployment.js";
 
 const PACKAGE_VERSION = (createRequire(import.meta.url)("../../package.json") as { version: string }).version;
 
@@ -363,6 +360,7 @@ export interface PublicApiRequestOptions {
   headers?: Record<string, string>;
   /** Starts or changes something the user pays for: never sent once the client has ended the call. */
   paid?: boolean;
+  redirect?: "error";
 }
 
 /** Headers this client owns; an extra header with one of these names is dropped. */
@@ -400,7 +398,9 @@ async function sendRequest<T>(
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), Math.min(left, options.timeoutMs ?? PUBLIC_API_GET_TIMEOUT_MS));
   try {
-    const res = await fetch(`${INFRASTRUCTURE.GATEWAY}${path}`, { method, headers, body: body as BodyInit | undefined, signal: controller.signal });
+    const res = await fetch(`${INFRASTRUCTURE.GATEWAY}${path}`, {
+      method, headers, body: body as BodyInit | undefined, signal: controller.signal, redirect: options.redirect,
+    });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       const body = data as { code?: string; error?: unknown; message?: string; action?: string };
@@ -744,9 +744,15 @@ export async function deleteDeployment(
   return publicApiRequest("DELETE", deploymentPath(deployment));
 }
 
-/** `POST /api/deployments/:id/redeploy` — 202 `{run_id}`; keyed like a create. */
+function restartPath(id: string, action: "redeploy" | "env"): string {
+  if (!isDeploymentId(id)) throw new VarityPublicApiError("Expected a deployment UUID.", "INVALID_DEPLOYMENT_ID");
+  return `/api/deployments/by-id/${id}/${action}`;
+}
+
 export async function redeploy(deployment: string): Promise<PublicRunAcceptance> {
-  return idempotentCreate<PublicRunAcceptance>(deploymentPath(deployment, "/redeploy"), undefined, "mcp-redeploy");
+  return publicApiRequest("POST", restartPath(deployment, "redeploy"), {
+    paid: true, redirect: "error", idempotencyKey: `mcp-redeploy:${randomUUID()}`,
+  });
 }
 
 /** `GET /api/templates` — the gateway-owned certified template catalog. */
@@ -777,18 +783,12 @@ export async function deployTemplate(id: string, name?: string, env?: Record<str
   );
 }
 
-/**
- * `PATCH /api/deployments/:id/env` — merges the given values into the app's
- * write-only environment and RESTARTS it: 202 `{status: "redeploying",
- * run_id, env: {keys, count}}` (gateway `public-api.ts` env PATCH). Never sent
- * with `replace`, never retried here: the gateway mints its own idempotency key
- * per request, so a resend is a second restart.
- */
+/** Merge only. Like redeploy, the gateway mints a fresh restart key per request: never resend. */
 export async function updateDeploymentEnv(
   deployment: string,
   env: Record<string, string>
 ): Promise<PublicRunAcceptance & { env?: { keys?: string[]; count?: number } }> {
-  return publicApiRequest("PATCH", deploymentPath(deployment, "/env"), { body: { env }, paid: true });
+  return publicApiRequest("PATCH", restartPath(deployment, "env"), { body: { env }, paid: true, redirect: "error" });
 }
 
 /**

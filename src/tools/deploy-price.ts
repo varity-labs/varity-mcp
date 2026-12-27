@@ -7,6 +7,7 @@ import { monthlyMaximum, usd } from "../utils/money.js";
 import { noPrice, type Answers, type Asked, type AskedPrice, type Question } from "../utils/ask-user.js";
 import { errorResponse } from "../utils/responses.js";
 import { deploymentRef } from "../utils/deployment-ref.js";
+import { isDeploymentId } from "../utils/exact-deployment.js";
 import { servingLabel, servingStatus } from "../utils/serving-status.js";
 
 /**
@@ -319,8 +320,7 @@ export function restartReader(name: string, agreed: number | undefined, keys?: s
   return async () => {
     const app = await readAppToRestart(name);
     if ("content" in app) return app;
-    if (!deploymentRef().safeParse(app.id).success || (app.operation_deployment_id != null &&
-        !deploymentRef().safeParse(app.operation_deployment_id).success)) {
+    if (!deploymentRef().safeParse(app.id).success || !isDeploymentId(app.operation_deployment_id ?? app.id)) {
       return notRead(`the deployment identity of ${name}`, name, false);
     }
     if (first && (first.id !== app.id || first.operation_deployment_id !== app.operation_deployment_id ||
@@ -364,6 +364,12 @@ function restartTerms(name: string, app: PublicDeployment, agreed: number | unde
     text, target, deploymentId: app.operation_deployment_id ?? app.id,
     prices: requirePrice ? [{ amount: next, agreed, argument: "agreed_monthly_max_usd" }] : [],
   };
+}
+
+export function restartIdentityRefusal(err: VarityPublicApiError, id: string) {
+  if (err.status !== 404 && err.code !== "deployment_identity_mismatch") return;
+  return errorResponse(err.code, "Varity could not match this request to the approved deployment.",
+    `Do not repeat this request. Check varity_deploy_status with deployment_id "${id}" and verify the app with the user.`);
 }
 
 /** A public 409 is a refusal, not evidence that a replacement is safe. */
