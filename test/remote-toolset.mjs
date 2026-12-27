@@ -347,7 +347,19 @@ test("402 hosted: nothing paid is sent before the user agreed to the exact serve
       assert.equal(out.data.confirmation_required, true, label);
       assert.match(out.message, price, label);
     }
-    const refused = await run(tool, { ...args, ...agreement }, app, templateRead, { dialog: { action: "decline" } });
+    const consent = { ...args, ...agreement };
+    if (tool === "varity_redeploy") {
+      const first = await run(tool, consent, app, templateRead);
+      assert.equal(first.sent, 0, "price alone does not identify the restart target");
+      const { agreed_restart } = first.out.data;
+      assert.ok(agreed_restart);
+      for (const priceFields of [{}, { agreed_monthly_max_usd: 18 }]) {
+        const retry = await run(tool, { ...args, confirm: true, agreed_restart, ...priceFields }, app, templateRead);
+        assert.equal(retry.sent, 0, "the target cannot substitute for the exact price");
+      }
+      consent.agreed_restart = agreed_restart;
+    }
+    const refused = await run(tool, consent, app, templateRead, { dialog: { action: "decline" } });
     assert.match(refused.asked[0], price, label);
     assert.equal(refused.sent, 0, `${label} refused in the dialog`);
     if (unpriced) {
@@ -355,6 +367,6 @@ test("402 hosted: nothing paid is sent before the user agreed to the exact serve
       assert.equal(unread.out.error.code, "PRICE_UNAVAILABLE", label);
       assert.equal(unread.sent, 0, label);
     }
-    assert.equal((await run(tool, { ...args, ...agreement }, app, templateRead)).sent, 1, `${label} agreed`);
+    assert.equal((await run(tool, consent, app, templateRead)).sent, 1, `${label} agreed`);
   }
 });

@@ -111,6 +111,25 @@ test("varity_show_deployment returns the served card fields as structured conten
   }
 });
 
+test("varity_show_deployment reports volume storage from either signal without exposing a deleting URL", async (t) => {
+  const client = await connect();
+  t.after(() => client.close());
+  const profile = { resource_profile: { persistent_storage_gb: 5 } };
+  for (const [storage, expected] of [
+    [profile, true], [{ own_volume: false, ...profile }, true],
+    [{ own_volume: true }, true], [{ own_volume: false }, false],
+  ]) {
+    const deployment = { id: "d1", status: "deleting", public_url: "https://shop.varity.app", ...storage };
+    const fetch = t.mock.method(globalThis, "fetch", async () => Response.json({ deployment }));
+    const result = await client.callTool({ name: "varity_show_deployment", arguments: { deployment_id: "shop" } });
+    assert.equal(fetch.mock.callCount(), 1);
+    fetch.mock.restore();
+    assert.equal(result.structuredContent.own_volume, expected);
+    assert.equal(result.structuredContent.url, null);
+    assert.ok(!("resource_profile" in result.structuredContent));
+  }
+});
+
 test("the stdio toolset does not gain the card", async () => {
   const client = await connect({});
   const { tools } = await client.listTools();

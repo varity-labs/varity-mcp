@@ -420,21 +420,22 @@ test("varity_redeploy says what the new run holds, from the app's served price",
   assert.match(out.message, /holds one month's price from your balance \(\$14\.00\)/);
 });
 
+const RESTART = "POST /api/deployments/acme-app/redeploy";
+const sent = ({ calls }) => calls.filter((route) => route === RESTART).length;
 test("varity_redeploy asks first when the app stops: with an attached database, or when that is not known", async () => {
-  const RESTART = "POST /api/deployments/acme-app/redeploy";
   const routes = (app) => ({ [RESTART]: PRICES[CREATE], "GET /api/deployments/acme-app": app });
   const app = (...attached_resources) => [200, { deployment: { id: "d1", status: "live", runtime: "dynamic", resource_profile: { attached_resources }, billing: { state: "active", fixed_monthly_cost_usd: 14 } } }];
   const database = routes(app({ service: "postgres", size_gb: 10 }));
-  const sent = ({ calls }) => calls.filter((route) => route === RESTART).length;
   const STOPS = /^Restart acme-app\? The app stops for a short time while it restarts\. It costs up to \$14\.00\/month, as now\. The app's data in postgres is kept\. Varity holds/;
 
-  const first = await call("varity_redeploy", { name: "acme-app" }, database);
+  const restart = (args, dialog) => call("varity_redeploy", { name: "acme-app", ...args }, database, dialog);
+  const first = await restart();
   assert.equal(first.out.data.confirmation_required, true);
   assert.match(first.out.message, STOPS);
   assert.equal(sent(first), 0);
-  assert.equal(sent(await call("varity_redeploy", { name: "acme-app", confirm: true }, database)), 1);
-
-  const no = await call("varity_redeploy", { name: "acme-app", confirm: true }, database, { action: "decline" });
+  assert.equal(sent(await restart({ confirm: true })), 0);
+  assert.equal(sent(await restart({ confirm: true, agreed_restart: first.out.data.agreed_restart })), 1);
+  const no = await restart({ confirm: true }, { action: "decline" });
   assert.match(no.asked[0], STOPS);
   assert.equal(no.out.error.code, "NOT_CONFIRMED");
   assert.equal(sent(no), 0);
@@ -456,17 +457,16 @@ test("varity_redeploy asks first when the app stops: with an attached database, 
 });
 
 test("402: varity_redeploy asks when the restart changes the app's price, and confirm: true needs that price", async () => {
-  const RESTART = "POST /api/deployments/acme-app/redeploy";
   const app = (monthlyTotalUsdE8) => ({
     [RESTART]: PRICES[CREATE],
     "GET /api/deployments/acme-app": [200, { deployment: { id: "d1", status: "live", runtime: "dynamic", resource_profile: { attached_resources: [] }, billing: { state: "active", fixed_monthly_cost_usd: 7, monthlyTotalUsdE8 } } }],
   });
-  const sent = ({ calls }) => calls.filter((route) => route === RESTART).length;
   assert.equal(sent(await call("varity_redeploy", { name: "acme-app" }, app("700000000"))), 1, "the same price is not asked about");
-  const first = await call("varity_redeploy", { name: "acme-app", confirm: true }, app("900000000"));
-  assert.match(first.out.message, /^Restart acme-app\? .*It costs up to \$7\.00\/month now and up to \$9\.00\/month after this\. .* from your balance \(\$9\.00, \$2\.00 more than now\).* agreed_monthly_max_usd: 9 and confirm: true\.$/);
+  const retry = (consent) => call("varity_redeploy", { name: "acme-app", confirm: true, ...consent }, app("900000000"));
+  const first = await retry();
+  assert.match(first.out.message, /^Restart acme-app\? .*It costs up to \$7\.00\/month now and up to \$9\.00\/month after this\. .* from your balance \(\$9\.00, \$2\.00 more than now\).* agreed_monthly_max_usd: 9 and confirm: true\. Include agreed_restart: "[^"]+" on that call\.$/);
   assert.equal(sent(first), 0);
-  assert.equal(sent(await call("varity_redeploy", { name: "acme-app", confirm: true, agreed_monthly_max_usd: 9 }, app("900000000"))), 1);
+  assert.equal(sent(await retry({ agreed_restart: first.out.data.agreed_restart, agreed_monthly_max_usd: 9 })), 1);
 });
 
 test("a template that needs settings asks once, for the setting names and the price together", async () => {

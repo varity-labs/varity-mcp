@@ -1,6 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { registerAppTool } from "@modelcontextprotocol/ext-apps/server";
 import { DEPLOYMENT_CARD_URI } from "../apps/deployment-card.js";
+import { hasOwnVolume } from "./deploy-price.js";
 import { errorResponse, successResponse } from "../utils/responses.js";
 import { getDeployment, VarityPublicApiError } from "../utils/public-api.js";
 import { applyRun, latestRunFailure, normalizeDeployment, readRun, servingState } from "./deploy-status.js";
@@ -31,7 +32,9 @@ export function registerShowDeploymentTool(server: McpServer): void {
     },
     async ({ deployment_id }) => {
       try {
-        const deployment = normalizeDeployment(await getDeployment(deployment_id));
+        const raw = await getDeployment(deployment_id);
+        const ownVolume = hasOwnVolume(raw) || raw.own_volume;
+        const deployment = normalizeDeployment(raw);
         // The same failure reason varity_deploy_status gives: the row outcome, else the run view's.
         const run = await readRun(deployment.run_id);
         applyRun(deployment, run);
@@ -43,7 +46,7 @@ export function registerShowDeploymentTool(server: McpServer): void {
           app_name: deployment.appName,
           status: deployment.status,
           serving_status: deployment.serving_status,
-          ...(typeof deployment.own_volume === "boolean" ? { own_volume: deployment.own_volume } : {}),
+          ...(typeof ownVolume === "boolean" ? { own_volume: ownVolume } : {}),
           url: deployment.status === "deleted" || deployment.status === "deleting" ? null : deployment.url ?? null,
           monthly_price_usd: served(billing.fixed_monthly_cost_usd),
           billing_model: served(billing.billing_model),
