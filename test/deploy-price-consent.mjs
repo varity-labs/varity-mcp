@@ -412,16 +412,20 @@ test("the confirming resend after a 504 is not sent once the client has ended th
   }
 });
 
+const RESTART = "POST /api/deployments/d1/redeploy";
 test("varity_redeploy says what the new run holds, from the app's served price", async () => {
   const { out } = await call("varity_redeploy", { name: "acme-app" }, {
-    "POST /api/deployments/acme-app/redeploy": PRICES[CREATE],
+    [RESTART]: PRICES[CREATE],
     "GET /api/deployments/acme-app": [200, { deployment: { id: "d1", status: "live", resource_profile: { attached_resources: [] }, billing: { state: "active", fixed_monthly_cost_usd: 14 } } }],
   });
   assert.match(out.message, /holds one month's price from your balance \(\$14\.00\)/);
 });
 
-const RESTART = "POST /api/deployments/acme-app/redeploy";
-const sent = ({ calls }) => calls.filter((route) => route === RESTART).length;
+const sent = ({ calls }) => {
+  const writes = calls.filter((route) => route.startsWith("POST "));
+  for (const route of writes) assert.equal(route, RESTART);
+  return writes.length;
+};
 test("varity_redeploy asks first when the app stops: with an attached database, or when that is not known", async () => {
   const routes = (app) => ({ [RESTART]: PRICES[CREATE], "GET /api/deployments/acme-app": app });
   const app = (...attached_resources) => [200, { deployment: { id: "d1", status: "live", runtime: "dynamic", resource_profile: { attached_resources }, billing: { state: "active", fixed_monthly_cost_usd: 14 } } }];

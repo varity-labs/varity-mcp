@@ -176,10 +176,11 @@ test("varity_deploy: an Idempotency-Key and one resend with the same key after 5
 test("varity_redeploy: an Idempotency-Key and one resend with the same key after 504", async () => {
   const { out, calls } = await callTool({
     "GET /api/deployments/my-api": [runningApp("dynamic")],
-    "POST /api/deployments/my-api/redeploy": [UNCONFIRMED, ACCEPTED],
+    "POST /api/deployments/d1/redeploy": [UNCONFIRMED, ACCEPTED],
     [RUN_ROUTE]: [[200, { public_status: "deploying" }]],
   }, "varity_redeploy", { name: "my-api" });
-  const sent = posts(calls, "POST /api/deployments/my-api/redeploy");
+  assert.equal(posts(calls, "POST /api/deployments/my-api/redeploy").length, 0);
+  const sent = posts(calls, "POST /api/deployments/d1/redeploy");
   assert.equal(sent.length, 2);
   const key = sent[0].init.headers["Idempotency-Key"];
   assert.match(key, /^[A-Za-z0-9._:-]{8,160}$/);
