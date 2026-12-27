@@ -4,17 +4,30 @@
 [![License: see LICENSE](https://img.shields.io/badge/License-see%20LICENSE-blue.svg)](https://github.com/varity-labs/varity-mcp/blob/main/LICENSE)
 [![Status: Beta](https://img.shields.io/badge/Status-Beta-yellow.svg)](https://github.com/varity-labs/varity-mcp)
 
-> The published Varity MCP package for Cursor, Claude Code, VS Code, Windsurf, and other MCP clients.
+Use Varity in your AI editor to check costs, deploy a supported app and manage it after launch.
 
-This repository contains only `@varity-labs/mcp`, the npm MCP server. It is a thin client of Varity's public API; it is not the Python CLI, the portal, the dormant SDK, or an app-store package.
+## Start with a cost check
 
-The Varity MCP Server lets a supported local AI coding client build, deploy, and manage supported apps in production for you.
+[Install Varity once](#install) for your editor. If Varity is already listed in its MCP settings, enable it and reload the editor instead of adding a second server. Open your project and ask:
 
-Ask your AI to put your app online: you can see the cost before anything deploys, a static site is usually live in seconds, and your keys stay in your project's .env file, never in the chat.
+> Check my Varity setup and account connection, then estimate what this project would cost. Don't deploy anything.
 
-**Quick start**: pick your editor below and run one command.
+Installing adds the tools. The setup check (`varity_doctor`) tells you whether you're connected but does not sign you in. You can estimate server costs before signing in. A static site needs a price quote for your signed-in account because the number of sites you already run matters.
+
+### If you need to connect
+
+Ask your assistant to connect Varity (`varity_login`). If available, confirm in the browser tab or follow the link it shows. On a computer without a browser, use the link and short code on another device. Only approve a request you started.
+
+- **`pending`**: After you confirm, ask your assistant to run `varity_login` again to finish the same sign-in.
+- **`SIGN_IN_UNAVAILABLE`**: Create a [deploy key](https://developer.store.varity.so/dashboard/settings?tab=api-keys). Set it as `VARITY_DEPLOY_KEY` in your editor's private MCP settings for Varity, then restart the editor. Keep keys out of chat and project files.
+
+Repeat the cost check. Review the price and billing terms before approving a deployment.
+
+If the Portal asks for a payment method before creating a key, you can explore [Chat and Build](https://developer.store.varity.so/dashboard/ai-gateway?tab=chat&mode=build) in your browser instead.
 
 ## Install
+
+Use Node.js 22.11 or newer. Choose **one** method below. This package runs locally over stdio. Hosted MCP is a separate service, not a URL you need for this setup.
 
 ### One-click install
 
@@ -26,7 +39,7 @@ VS Code:         vscode:mcp/install?%7B%22name%22%3A%22varity%22%2C%22command%22
 VS Code Insiders: vscode-insiders:mcp/install?%7B%22name%22%3A%22varity%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22%40varity-labs%2Fmcp%40latest%22%5D%7D
 ```
 
-Each link installs `npx -y @varity-labs/mcp@latest` and carries no key: you connect your Varity account afterwards with `varity_login`.
+Each link sets up `npx -y @varity-labs/mcp@latest` without a key. Then [check your setup](#start-with-a-cost-check).
 
 ### Cursor
 
@@ -128,10 +141,10 @@ The URL comes from `varity_deploy_status` and the monthly maximum from `varity_c
 | Tool | What it does |
 |---|---|
 | `varity_search_docs` | Search the Varity documentation |
-| `varity_cost_calculator` | Project the live owner's monthly or hourly USD estimate without converting units; pre-deploy estimates need no sign-in |
+| `varity_cost_calculator` | Show a current monthly or hourly estimate in USD. A static site price requires a quote for your signed-in account. |
 | `varity_balance` | Read your available balance, the amount set aside for your running apps (`reserved_usd`) and the amount owed; the message rounds to cents and the data keeps the exact decimal USD strings; unavailable reads never become zero |
 | `varity_doctor` | Check that your environment is ready to deploy |
-| `varity_login` | Connect Varity: when browser sign-in is switched on, opens a browser tab where you confirm (or shows a short code on a machine without a browser); until then it tells you to add a deploy key to your editor's MCP settings and restart the editor |
+| `varity_login` | Connect through a browser or device code when available. If unavailable, follow the [deploy key instructions](#if-you-need-to-connect). |
 | `varity_logout` | Sign this computer out: revokes the saved sign-in on Varity, then removes it |
 | `varity_install_deps` | Install project dependencies |
 | `varity_build` | Build the project |
@@ -187,7 +200,7 @@ Pricing profiles and values are owned by Varity's live public interface. Ask
 your AI editor to use `varity_cost_calculator` for a current estimate; this
 package intentionally embeds no price table or billing-policy copy.
 
-## Transport
+## Local setup details
 
 The package supports stdio for local MCP clients such as Cursor, Claude Code,
 VS Code, and Windsurf.
@@ -196,28 +209,9 @@ VS Code, and Windsurf.
 npx -y @varity-labs/mcp@latest
 ```
 
-The former hosted endpoint and network transport are retired. Browser clients
-that require a remote MCP URL are not supported by this package.
+For noninteractive use, set `VARITY_DEPLOY_KEY` in the server's environment. Varity checks `VARITY_DEPLOY_KEY` first, then the saved sign-in in `~/.varitykit/config.json`, then the legacy `VARITY_API_KEY`. If the wrong account connects, `varity_doctor` reports which source supplied the key. Restart the client after changing its settings.
 
-## Prerequisites
-
-- **Node.js** >= 22.11 (the current supported LTS baseline; EOL Node 18/20 are unsupported)
-- **A Varity deploy key** for deploys and account reads. This is the way to
-  connect today: create one at
-  https://developer.store.varity.so/dashboard/settings?tab=api-keys, add it
-  as `VARITY_DEPLOY_KEY` in your editor's MCP settings for Varity, then restart
-  your editor or AI assistant. Keep the key out of the chat. If the Portal asks
-  for a payment method before it creates the key, you can still put a site
-  online today without a card using Chat and Build:
-  https://developer.store.varity.so/dashboard/ai-gateway?tab=chat&mode=build
-  Connecting through a browser sign-in (`varity_login` opens a browser tab, you
-  confirm, and the sign-in is saved on this computer in
-  `~/.varitykit/config.json`, readable only by you) is being switched on.
-  Until it is, `varity_login` says so and points you to the deploy key.
-  The key is read in this order: `VARITY_DEPLOY_KEY`, then the sign-in file
-  `~/.varitykit/config.json`, then the legacy `VARITY_API_KEY`.
-  `varity_doctor` reports which source supplied it.
-- **varitykit** (`pipx install varitykit`) only for `varity_migrate`
+Only `varity_migrate` requires the separate `varitykit` CLI (`pipx install varitykit`).
 
 ---
 

@@ -180,15 +180,36 @@ test("VM-LIST: include_stopped is bounded by limit and says how many were left o
   assert.ok(size < 40_000, `output ${size} chars`);
 });
 
-test("README: setup leads with the deploy key that works today; browser sign-in is being switched on", () => {
-  const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
-  const setup = readme.slice(readme.indexOf("## Prerequisites"));
-  const key = setup.indexOf("deploy key");
-  const browser = setup.indexOf("browser sign-in");
-  assert.ok(key > 0 && browser > key, setup.slice(0, 900));
-  assert.match(setup, /being switched on/);
-  assert.doesNotMatch(setup, /No key to copy and no restart/);
-  assert.match(setup, /https:\/\/developer\.store\.varity\.so\/dashboard\/settings\?tab=api-keys/);
+const guide = readFileSync(new URL("../README.md", import.meta.url), "utf8");
+const start = guide.split("## Install")[0];
+
+test("README: one read-only first ask before sign-in or deployment", () => {
+  const prompts = start.match(/^> .+$/gm) ?? [];
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0], /check .*setup.*account.*estimate.*don['’]t deploy/i);
+  assert.match(start, /already.*(?:enable|reload).*second/i);
+  assert.match(start, /varity_doctor.*does not sign/i);
+  assert.match(guide, /local.*stdio.*hosted.*separate/i);
+});
+
+test("README: conditional sign-in precedes the key fallback, pending resumes the same login", () => {
+  assert.doesNotMatch(guide, /being switched on|a Varity deploy key.*for deploys|no key to copy|no restart/i);
+  assert.match(start, /if available.*browser tab.*link.*short code/i);
+  assert.match(start, /pending.*varity_login.*same sign-in/i);
+  assert.match(start, /SIGN_IN_UNAVAILABLE.*deploy key/i);
+  assert.ok(start.indexOf("varity_login") < start.indexOf("deploy key"));
+  assert.match(start, /https:\/\/developer\.store\.varity\.so\/dashboard\/settings\?tab=api-keys/);
+  assert.match(start, /VARITY_DEPLOY_KEY.*MCP settings.*restart/i);
+  assert.match(start, /keep .*keys? out of chat/i);
+  assert.match(guide, /VARITY_DEPLOY_KEY.*~\/\.varitykit\/config\.json.*VARITY_API_KEY/);
+});
+
+test("README: static pricing requires an account in both onboarding and the tool reference", () => {
+  assert.doesNotMatch(guide, /pre-deploy estimates need no sign-in|usually live in seconds/i);
+  const calculator = guide.split("\n").find((line) => line.startsWith("| `varity_cost_calculator`"));
+  for (const section of [start, calculator]) {
+    assert.match(section, /static site.*signed-in account/i);
+  }
 });
 
 test("T2: varity_login's description is true in both states: browser when switched on, else a deploy key in the editor's MCP settings, never in chat", async () => {
