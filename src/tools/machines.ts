@@ -32,6 +32,12 @@ import { INFRASTRUCTURE } from "../utils/config.js";
  * `execution_class` is `cpu_virtual_machine` by default and `virtual_machine`
  * (GPU VM) when `gpu` is set. GPU containers and bare metal are not offered
  * (founder ruling 2026-10-27).
+ *
+ * `additional_storage_gb` is NVMe disk on a CPU VM (0 allowed). On a GPU VM it
+ * is offered only where the profile publishes `additional_storage_limits`, and
+ * a size outside them is refused before the quote. The gateway rounds up to the
+ * offer's step and says so in `additional_storage_note`; the quote's size and
+ * note are shown as served, never recomputed here.
  */
 
 const CPU_EXECUTION_CLASS = "cpu_virtual_machine";
@@ -91,6 +97,7 @@ interface MachineQuote {
   hourly_usd?: number;
   authorization_usd?: number;
   additional_storage_gb?: number;
+  additional_storage_note?: string;
   valid_until?: string;
 }
 
@@ -104,8 +111,11 @@ interface MachineQuote {
 function machineQuestion(input: MachineCreateInput, quote: MachineQuote, hourly: number, held: number): string {
   const hours = Math.round((held / hourly) * 10) / 10;
   const storage = quote.additional_storage_gb ? `, including ${quote.additional_storage_gb} GB of extra storage` : "";
+  const storageTerms = input.gpu && storage
+    ? `${quote.additional_storage_note ? `${quote.additional_storage_note} ` : ""}The extra storage is deleted with the machine, also when the supplier ends the machine; keep your own backup. `
+    : "";
   return (
-    `Create the ${input.gpu ? "GPU" : "CPU"} virtual machine ${input.name}? It costs ${usdExact(hourly)}/hour (USD)${storage}. ` +
+    `Create the ${input.gpu ? "GPU" : "CPU"} virtual machine ${input.name}? It costs ${usdExact(hourly)}/hour (USD)${storage}. ${storageTerms}` +
     `Varity holds ${usdExact(held)} from the account balance now. That is the minimum charge once the machine starts: ` +
     `it covers about the first ${hours} hour${hours === 1 ? "" : "s"} and is not returned if you delete the machine sooner. ` +
     "Billing starts when the machine is ready to log in to and runs until you delete it with varity_machines_delete. " +
@@ -113,6 +123,34 @@ function machineQuestion(input: MachineCreateInput, quote: MachineQuote, hourly:
     "While it runs, Varity also holds the next hours from the balance; what was not used is released when billing next settles, usually within 20 minutes after the delete. " +
     "If the balance cannot cover the next hours, Varity deletes the machine. If the machine never starts, nothing is charged and the hold is released."
   );
+}
+
+/**
+ * Why this GPU profile cannot have a volume of that size, or null when it can.
+ * Limits that are absent or unreadable mean the profile sells no storage.
+ */
+async function gpuStorageRefusal(profileId: string, sizeGb: number) {
+  const catalog = await publicApiGet<{
+    profiles?: Array<{ profile_id?: string; additional_storage_limits?: { min_gb?: unknown; max_gb?: unknown } }>;
+  }>(profileCatalogPath(true));
+  const limits = catalog.profiles?.find((profile) => profile.profile_id === profileId)?.additional_storage_limits;
+  const min = limits?.min_gb;
+  const max = limits?.max_gb;
+  if (typeof min !== "number" || typeof max !== "number") {
+    return errorResponse(
+      "INVALID_INPUT",
+      "This GPU machine does not offer additional storage. Nothing was created or charged.",
+      "Omit additional_storage_gb, or choose a GPU profile that lists additional_storage_limits in varity_machines_list."
+    );
+  }
+  if (sizeGb < min || sizeGb > max) {
+    return errorResponse(
+      "INVALID_INPUT",
+      `This GPU machine offers additional storage from ${min} to ${max} GB. Nothing was created or charged.`,
+      "Pass additional_storage_gb within that range, or omit it."
+    );
+  }
+  return null;
 }
 
 /** The tool's consent step: null when the user agreed to this quote, else the response to return. */
@@ -129,6 +167,8 @@ async function agreeToQuote(server: McpServer, input: MachineCreateInput, quote:
 /** What a caller sees of a quote: never its token. */
 const shownQuote = (quote: MachineQuote) => ({
   hourly_usd: quote.hourly_usd, authorization_usd: quote.authorization_usd, valid_until: quote.valid_until,
+  ...(quote.additional_storage_gb === undefined ? {} : { additional_storage_gb: quote.additional_storage_gb }),
+  ...(quote.additional_storage_note === undefined ? {} : { additional_storage_note: quote.additional_storage_note }),
 });
 
 /** Quotes, then creates; `agree` runs between the two, and what it returns stops the create. */
@@ -136,6 +176,10 @@ export async function quoteAndCreateMachine(
   input: MachineCreateInput,
   agree: (quote: MachineQuote) => ReturnType<typeof agreeToQuote> = async () => null
 ) {
+  if (input.gpu && input.additional_storage_gb !== undefined) {
+    const storageRefusal = await gpuStorageRefusal(input.profile_id, input.additional_storage_gb);
+    if (storageRefusal) return storageRefusal;
+  }
   const execution_class = executionClass(input.gpu);
   const storage =
     input.additional_storage_gb === undefined ? {} : { additional_storage_gb: input.additional_storage_gb };
@@ -163,6 +207,9 @@ export async function quoteAndCreateMachine(
     },
     `Machine create accepted (id ${String(accepted.machine_id)})` +
       (typeof quote.hourly_usd === "number" ? ` at ${usdExact(quote.hourly_usd)}/hour (USD)` : "") +
+      (quote.additional_storage_gb
+        ? ` with ${quote.additional_storage_gb} GB of additional storage${quote.additional_storage_note ? ` (${quote.additional_storage_note})` : ""}`
+        : "") +
       `. Only the holder of the private key for the ` +
       "supplied public key can log in. It bills hourly until deleted with varity_machines_delete."
   );
@@ -299,7 +346,15 @@ export function registerMachinesTools(server: McpServer): void {
           .min(1)
           .refine((key) => !PRIVATE_KEY_MARKER.test(key), "This is a private key. Pass the PUBLIC key (.pub) only.")
           .describe("The developer's SSH public key, e.g. 'ssh-ed25519 AAAA... user@host'."),
-        additional_storage_gb: z.number().int().min(0).optional().describe("Extra disk in GB (CPU machines only)."),
+        additional_storage_gb: z
+          .number()
+          .int()
+          .min(0)
+          .optional()
+          .describe(
+            "Extra disk in GB. GPU machines: only where the profile lists additional_storage_limits, within its min_gb and max_gb; " +
+              "the size is rounded up to its step, and the storage is deleted with the machine, also when the supplier ends the machine."
+          ),
         gpu: z.boolean().optional().describe("Create a GPU virtual machine from a GPU VM profile."),
         confirm: confirmInput,
         agreed_hourly_usd: z
@@ -315,11 +370,11 @@ export function registerMachinesTools(server: McpServer): void {
       },
     },
     async (input) => {
-      if (input.gpu && input.additional_storage_gb !== undefined) {
+      if (input.gpu && input.additional_storage_gb === 0) {
         return errorResponse(
           "INVALID_INPUT",
-          "additional_storage_gb is only available for CPU machines.",
-          "Omit additional_storage_gb for a GPU machine; its profile already includes its disk."
+          "A GPU machine's additional storage is a volume of at least 1 GB.",
+          "Pass additional_storage_gb of 1 or more, or omit it for no volume; the profile already includes its own disk."
         );
       }
       try {
