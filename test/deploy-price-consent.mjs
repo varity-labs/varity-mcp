@@ -421,11 +421,7 @@ test("varity_redeploy says what the new run holds, from the app's served price",
   assert.match(out.message, /holds one month's price from your balance \(\$14\.00\)/);
 });
 
-const sent = ({ calls }) => {
-  const writes = calls.filter((route) => route.startsWith("POST "));
-  for (const route of writes) assert.equal(route, RESTART);
-  return writes.length;
-};
+const writes = ({ calls }) => calls.filter((route) => route.startsWith("POST "));
 test("varity_redeploy asks first when the app stops: with an attached database, or when that is not known", async () => {
   const routes = (app) => ({ [RESTART]: PRICES[CREATE], "GET /api/deployments/acme-app": app });
   const app = (...attached_resources) => [200, { deployment: { id: "d1", status: "live", runtime: "dynamic", resource_profile: { attached_resources }, billing: { state: "active", fixed_monthly_cost_usd: 14 } } }];
@@ -436,18 +432,18 @@ test("varity_redeploy asks first when the app stops: with an attached database, 
   const first = await restart();
   assert.equal(first.out.data.confirmation_required, true);
   assert.match(first.out.message, STOPS);
-  assert.equal(sent(first), 0);
-  assert.equal(sent(await restart({ confirm: true })), 0);
-  assert.equal(sent(await restart({ confirm: true, agreed_restart: first.out.data.agreed_restart })), 1);
+  assert.deepEqual(writes(first), []);
+  assert.deepEqual(writes(await restart({ confirm: true })), []);
+  assert.deepEqual(writes(await restart({ confirm: true, agreed_restart: first.out.data.agreed_restart })), [RESTART]);
   const no = await restart({ confirm: true }, { action: "decline" });
   assert.match(no.asked[0], STOPS);
   assert.equal(no.out.error.code, "NOT_CONFIRMED");
-  assert.equal(sent(no), 0);
+  assert.deepEqual(writes(no), []);
 
   const unread = await call("varity_redeploy", { name: "acme-app" }, routes([200, { deployment: { id: "d1", status: "live", runtime: "dynamic", resource_profile: null, billing: { state: "active", fixed_monthly_cost_usd: 14 } } }]));
   assert.match(unread.out.message, /^Restart acme-app\? The app may be away for a short time\. .* If the app has a database, its data is kept\./);
-  assert.equal(sent(unread), 0);
-  assert.equal(sent(await call("varity_redeploy", { name: "acme-app" }, routes(app({ service: "redis", size_gb: 0 })))), 1, "nothing stops, nothing is asked");
+  assert.deepEqual(writes(unread), []);
+  assert.deepEqual(writes(await call("varity_redeploy", { name: "acme-app" }, routes(app({ service: "redis", size_gb: 0 })))), [RESTART], "nothing stops, nothing is asked");
 
   const site = await call("varity_deploy", REPO, routes([200, { deployment: { id: "d1", status: "live", runtime: "static", billing: { fixed_monthly_cost_usd: 1 } } }]));
   assert.doesNotMatch(site.out.message, /away|online|stops for a short time/, "a static site has no running copy to stop");
@@ -465,12 +461,12 @@ test("402: varity_redeploy asks when the restart changes the app's price, and co
     [RESTART]: PRICES[CREATE],
     "GET /api/deployments/acme-app": [200, { deployment: { id: "d1", status: "live", runtime: "dynamic", resource_profile: { attached_resources: [] }, billing: { state: "active", fixed_monthly_cost_usd: 7, monthlyTotalUsdE8 } } }],
   });
-  assert.equal(sent(await call("varity_redeploy", { name: "acme-app" }, app("700000000"))), 1, "the same price is not asked about");
+  assert.deepEqual(writes(await call("varity_redeploy", { name: "acme-app" }, app("700000000"))), [RESTART], "the same price is not asked about");
   const retry = (consent) => call("varity_redeploy", { name: "acme-app", confirm: true, ...consent }, app("900000000"));
   const first = await retry();
   assert.match(first.out.message, /^Restart acme-app\? .*It costs up to \$7\.00\/month now and up to \$9\.00\/month after this\. .* from your balance \(\$9\.00, \$2\.00 more than now\).* agreed_monthly_max_usd: 9 and confirm: true\. Include agreed_restart: "[^"]+" on that call\.$/);
-  assert.equal(sent(first), 0);
-  assert.equal(sent(await retry({ agreed_restart: first.out.data.agreed_restart, agreed_monthly_max_usd: 9 })), 1);
+  assert.deepEqual(writes(first), []);
+  assert.deepEqual(writes(await retry({ agreed_restart: first.out.data.agreed_restart, agreed_monthly_max_usd: 9 })), [RESTART]);
 });
 
 test("a template that needs settings asks once, for the setting names and the price together", async () => {
