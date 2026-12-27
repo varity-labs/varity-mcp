@@ -6,7 +6,7 @@ import { lifecycleAcceptance } from "../utils/lifecycle-acceptance.js";
 import { INFRASTRUCTURE } from "../utils/endpoints.js";
 import { deploymentRef } from "../utils/deployment-ref.js";
 import { agreedRestartInput, askBeforePaying, changeQuestion, type Asked } from "../utils/ask-user.js";
-import { restartReader, restartHold, volumeRestartRefused } from "./deploy-price.js";
+import { bindRestart, restartReader, restartHold, restartTargetInput, volumeRestartRefused } from "./deploy-price.js";
 
 /** `varity_redeploy` → `POST /api/deployments/:name/redeploy` through the one public-API client. */
 export async function redeployAccepted(
@@ -39,7 +39,7 @@ export function registerRedeployTool(server: McpServer): void {
         "call varity_deploy again with the same app_name. Configure secrets through an approved secret-safe interface. " +
         "To create a NEW deployment instead, use varity_deploy. " +
         "An app with an attached database stops for a short time while it restarts, and its data is kept; the user is asked first, also when the restart changes the app's price or starts its billing again. When the app or its price cannot be read, nothing is restarted. " +
-        "If the answer is confirmation_required, show the user that question and call again with confirm: true (and the agreed price, if that answer gives one) only if they agree. " +
+        "If the answer is confirmation_required, show the user that question and call again with confirm: true, agreed_restart and any stated price only if they agree. " +
         restartHold(null),
       inputSchema: {
         name: deploymentRef()
@@ -51,9 +51,10 @@ export function registerRedeployTool(server: McpServer): void {
           .optional()
           .describe("Set to true only after the user agreed to the question this tool returned (needed when this editor cannot ask the user itself)."),
         agreed_monthly_max_usd: agreedRestartInput,
+        agreed_restart: restartTargetInput,
       },
     },
-    async ({ name, confirm, agreed_monthly_max_usd }) => {
+    async ({ name, confirm, agreed_monthly_max_usd, agreed_restart }) => {
       let volume = false;
       try {
         let hold = "";
@@ -63,9 +64,11 @@ export function registerRedeployTool(server: McpServer): void {
           if ("content" in terms) return terms;
           volume = terms.volume;
           hold = terms.hold;
-          return terms.asks ? changeQuestion({
+          // A confirming call must not fall through if the new app needs no question.
+          if (!terms.asks && !confirm && agreed_restart === undefined && agreed_monthly_max_usd === undefined) return null;
+          return bindRestart(changeQuestion({
             question: `Restart ${name}? ${terms.text}`, prices: terms.prices, yes: "Yes, restart the app", confirm, data: { app_name: name },
-          }) : null;
+          }), terms.target, agreed_restart);
         };
         const declined = await askBeforePaying(server, await read(), read);
         if (declined) return declined;

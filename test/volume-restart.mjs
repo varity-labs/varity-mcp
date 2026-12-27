@@ -57,6 +57,30 @@ async function call(tool, { consent, storage = { own_volume: true }, dialog, cha
 
 for (const tool of [local, remote, settings]) {
   const label = `${tool.server ? "remote" : "local"} ${tool.name}`;
+  test(`${label}: two-call consent cannot follow the name to another app or storage configuration`, async () => {
+    const volume = { own_volume: true, operation_deployment_id: "op1" };
+    const plain = { own_volume: false, resource_profile: { attached_resources: [] } };
+    const first = await call(tool, { storage: volume });
+    const consent = { ...agreed, agreed_restart: first.out.data.agreed_restart };
+    assert.ok(consent.agreed_restart);
+    for (const id of [undefined, " "]) {
+      const missing = await call(tool, { storage: { ...plain, id } });
+      assert.deepEqual(missing.calls, [`GET ${app}`]);
+      assert.equal(missing.out.error.code, "APP_NOT_READ");
+    }
+    for (const storage of [{ ...volume, id: "another" }, { ...volume, operation_deployment_id: "op2" }, { ...plain, operation_deployment_id: "op1" },
+      { ...volume, id: undefined }, { ...volume, id: " " }]) {
+      const second = await call(tool, { storage, consent });
+      assert.deepEqual(second.calls, [`GET ${app}`]);
+    }
+    const before = await call(tool, { storage: { ...plain, resource_profile: null } });
+    const after = await call(tool, { storage: { own_volume: true }, consent: { ...agreed, agreed_restart: before.out.data.agreed_restart } });
+    assert.deepEqual(after.calls, [`GET ${app}`]);
+    if (tool === settings) {
+      const renamed = await call({ ...tool, args: { ...tool.args, keys: ["OTHER"] } }, { storage: volume, consent });
+      assert.deepEqual(renamed.calls, [`GET ${app}`]);
+    }
+  });
   test(`${label}: a saved release restarts in place only after consent to interruption, preserved data and hold`, async () => {
     for (const storage of [{ own_volume: true }, { resource_profile: { persistent_storage_gb: 5, attached_resources: [] } }]) {
       const first = await call(tool, { storage });
@@ -65,10 +89,12 @@ for (const tool of [local, remote, settings]) {
       assert.match(first.out.message, /agreed_monthly_max_usd: 14/);
       if (tool === settings) assert.match(first.out.message, /API_KEY.*start command/);
       assert.deepEqual(first.calls, [`GET ${app}`]);
-      for (const consent of [{ confirm: true }, { ...agreed, agreed_monthly_max_usd: 15 }]) {
+      const agreed_restart = first.out.data.agreed_restart;
+      assert.ok(first.out.message.includes(`agreed_restart: "${agreed_restart}"`));
+      for (const consent of [agreed, { confirm: true, agreed_restart }, { ...agreed, agreed_restart, agreed_monthly_max_usd: 15 }]) {
         assert.deepEqual((await call(tool, { storage, consent })).calls, [`GET ${app}`]);
       }
-      const accepted = await call(tool, { storage, consent: agreed });
+      const accepted = await call(tool, { storage, consent: { ...agreed, agreed_restart } });
       assert.deepEqual(accepted.calls, [`GET ${app}`, tool.write, ...(tool === settings ? [] : [`GET ${run}`])]);
       assert.equal(accepted.out.data.run_id, "run-1");
       assert.match(accepted.out.message, /accepted.*varity_deploy_status/i);
@@ -87,9 +113,10 @@ for (const tool of [local, remote, settings]) {
 
   test(`${label}: public 409s use the retry flag; no blind resend on 409 or 503`, async () => {
     const code = tool === settings ? "env_update_failed" : "redeploy_failed";
+    const consent = { ...agreed, agreed_restart: (await call(tool)).out.data.agreed_restart };
     for (const retryable of [true, false]) {
       const refusal = [409, { code, retryable, message: "do-not-show", action: "also-private" }];
-      const { calls, out } = await call(tool, { consent: agreed, refusal });
+      const { calls, out } = await call(tool, { consent, refusal });
       assert.deepEqual(calls, [`GET ${app}`, tool.write]);
       assert.equal(out.error.code, code);
       assert.doesNotMatch(JSON.stringify(out), /static site|same app_name/i);
@@ -98,7 +125,7 @@ for (const tool of [local, remote, settings]) {
       if (tool === settings && !retryable) assert.match(out.error.suggestion, /start command/);
     }
     for (const status of [408, 503]) {
-      const ambiguous = await call(tool, { consent: agreed, refusal: [status, { code, action: "Retry now.", retryable: true }] });
+      const ambiguous = await call(tool, { consent, refusal: [status, { code, action: "Retry now.", retryable: true }] });
       assert.deepEqual(ambiguous.calls.filter(c => !c.startsWith("GET")), [tool.write]);
       assert.match(ambiguous.out.error.suggestion, /Do not .*varity_deploy_status/);
     }

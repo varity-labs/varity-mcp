@@ -236,7 +236,9 @@ or release state.
   prices or billing states (`APP_NOT_READ`) and changes to app identity or
   volume presence during consent. `varity_set_env` always asks; `varity_redeploy`
   asks for downtime, changed price or resumed billing. No route serves the
-  paid-app deletion minimum, so omit it.
+  paid-app deletion minimum, so omit it. Without a dialog, `agreed_restart`
+  must match the fresh app IDs, volume presence, terms and setting names
+  (never values), even if the new app would not ask.
 - `visitors` warns of downtime with attached databases or settings changes.
   Versions omitting a database are refused (`persistent_data_would_be_lost`),
   unlike Redis. Own volume (`own_volume` or positive profile storage) blocks

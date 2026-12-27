@@ -151,7 +151,7 @@ test("a restart of an app whose billing has stopped says that billing starts aga
     assert.match(first.text, /holds one month's price from your balance \(\$14\.00\)/);
     assert.doesNotMatch(first.text, /stays online|visitors move to the new copy/, "it is not running now");
     assert.match(first.text, /agreed_monthly_max_usd: 14 and confirm: true/);
-    assert.equal((await call(tool, { ...args, confirm: true, agreed_monthly_max_usd: 14 }, stopped, { server })).sent.length, 1);
+    assert.equal((await call(tool, { ...args, confirm: true, agreed_restart: first.out.data.agreed_restart, agreed_monthly_max_usd: 14 }, stopped, { server })).sent.length, 1);
   }
   for (const billing of [PAID, { ...PAID, billing_basis: "free_allowance" }]) {
     assert.equal((await call("varity_redeploy", { name: "acme-app" }, { [APP]: live(billing) })).sent.length, 1, "the same price asks nothing");

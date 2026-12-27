@@ -1,8 +1,10 @@
+import { createHash } from "node:crypto";
+import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { getDeployment, getPublicProfilePricing, VarityPublicApiError, type PublicDeployment } from "../utils/public-api.js";
 import { INFRASTRUCTURE } from "../utils/endpoints.js";
 import { monthlyMaximum, usd } from "../utils/money.js";
-import { noPrice, type Answers, type Asked, type AskedPrice } from "../utils/ask-user.js";
+import { noPrice, type Answers, type Asked, type AskedPrice, type Question } from "../utils/ask-user.js";
 import { errorResponse } from "../utils/responses.js";
 import { servingLabel, servingStatus } from "../utils/serving-status.js";
 
@@ -199,7 +201,7 @@ function replaceData(app: PublicDeployment): string {
 }
 
 /** Either storage signal rules out replacement, not a restart of the saved release. */
-function hasOwnVolume(app: PublicDeployment) {
+export function hasOwnVolume(app: PublicDeployment) {
   return app.own_volume === true || (app.resource_profile?.persistent_storage_gb ?? 0) > 0;
 }
 
@@ -294,31 +296,50 @@ async function readAppToRestart(name: string): Promise<PublicDeployment | Return
 }
 
 /** What a restart does to a live app: `asks` is false when visitors, price and billing all stay as they are. */
-export interface RestartTerms { asks: boolean; text: string; prices: AskedPrice[]; hold: string; volume: boolean }
+interface RestartTerms { asks: boolean; text: string; prices: AskedPrice[]; hold: string; volume: boolean; target: string }
+
+export const restartTargetInput = z.string().optional().describe(
+  "Copy agreed_restart from the confirmation_required answer only after consent. It identifies the app, storage and restart terms, not any setting values."
+);
+
+/** Match only the fallback argument. A real dialog still asks and re-reads independently. */
+export function bindRestart(question: Question, target: string, agreed?: string): Question {
+  return {
+    ...question,
+    confirm: question.confirm && agreed === target,
+    data: { ...question.data, agreed_restart: target },
+    otherwise: ` Include agreed_restart: "${target}" on that call.`,
+  };
+}
 
 /** Bind the dialog's re-read to the same app and storage, even if the price is identical. */
-export function restartReader(name: string, agreed: number | undefined, settingsChange = false) {
+export function restartReader(name: string, agreed: number | undefined, keys?: string[]) {
   let first: PublicDeployment | undefined;
   return async () => {
     const app = await readAppToRestart(name);
     if ("content" in app) return app;
+    if (typeof app.id !== "string" || !app.id.trim() || (app.operation_deployment_id != null &&
+        (typeof app.operation_deployment_id !== "string" || !app.operation_deployment_id.trim()))) {
+      return notRead(`the deployment identity of ${name}`, name, false);
+    }
     if (first && (first.id !== app.id || first.operation_deployment_id !== app.operation_deployment_id ||
         hasOwnVolume(first) !== hasOwnVolume(app))) {
       return errorResponse("APP_CHANGED", "The app or its storage changed. Nothing was sent.", "Check varity_deploy_status first.");
     }
     first = app;
-    if (settingsChange && app.runtime === "static") {
+    if (keys && app.runtime === "static") {
       return errorResponse(
         "STATIC_SITE_HAS_NO_SETTINGS",
         `${name} is a static site: it is served as files, so it has no settings to change. Settings work on apps that run a server. Nothing was changed.`,
         "Tell the user plainly. If the site needs a secret at build time, it cannot hold one safely as a static site; it would need to run as an app with a server."
       );
     }
-    return restartTerms(name, app, agreed, settingsChange);
+    return restartTerms(name, app, agreed, keys);
   };
 }
 
-function restartTerms(name: string, app: PublicDeployment, agreed: number | undefined, settingsChange: boolean): RestartTerms | ReturnType<typeof errorResponse> {
+function restartTerms(name: string, app: PublicDeployment, agreed: number | undefined, keys?: string[]): RestartTerms | ReturnType<typeof errorResponse> {
+  const settingsChange = keys !== undefined;
   const volume = hasOwnVolume(app);
   const now = currentMonthly(app);
   // A static restart reaches the gateway's unsupported-restart response, not a plan change.
@@ -332,9 +353,14 @@ function restartTerms(name: string, app: PublicDeployment, agreed: number | unde
     ? "Files outside the volume can be lost." + (settingsChange ? " Varity refuses changes to PATH or how the start command runs." : "")
     : restartData(app);
   const hold = restartHold(app.billing, next);
+  const text = [stop, priceChange(app.billing, now, next), data, hold].filter(Boolean).join(" ");
+  // Stateless comparison across clients/processes, not an authorization credential.
+  const target = createHash("sha256").update(JSON.stringify([
+    name, app.id, app.operation_deployment_id, volume, keys, now, next, text,
+  ])).digest("hex");
   return {
     asks: requirePrice || (stop !== "" && stop !== STAYS_ONLINE), hold, volume,
-    text: [stop, priceChange(app.billing, now, next), data, hold].filter(Boolean).join(" "),
+    text, target,
     prices: requirePrice ? [{ amount: next, agreed, argument: "agreed_monthly_max_usd" }] : [],
   };
 }

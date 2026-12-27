@@ -7,7 +7,7 @@ import { INFRASTRUCTURE } from "../utils/endpoints.js";
 import { withoutValues } from "../utils/redact.js";
 import { sendQuestion, ENV_KEY, projectEnvReader } from "./env-file.js";
 import { deploymentRef } from "../utils/deployment-ref.js";
-import { restartReader, volumeRestartRefused } from "./deploy-price.js";
+import { bindRestart, restartReader, restartTargetInput, volumeRestartRefused } from "./deploy-price.js";
 import { agreedRestartInput, askBeforePaying, type Asked } from "../utils/ask-user.js";
 
 /**
@@ -20,18 +20,18 @@ import { agreedRestartInput, askBeforePaying, type Asked } from "../utils/ask-us
  * deployment's status instead, because a resend is a second restart.
  */
 export async function setEnv(
-  server: McpServer, deployment: string, projectPath: string, envFile: string, keys: string[], confirm: boolean | undefined, agreedUsd?: number
+  server: McpServer, deployment: string, projectPath: string, envFile: string, keys: string[], confirm: boolean | undefined, agreedUsd?: number, agreedRestart?: string
 ) {
   // Said before and after the change: it restarts the app (V9-1/V9-3), what visitors notice, a new price, and what it holds from the balance.
   let note = "";
   let volume = false;
-  const readTerms = restartReader(deployment, agreedUsd, true);
+  const readTerms = restartReader(deployment, agreedUsd, keys);
   const question = async (): Promise<Asked> => {
     const terms = await readTerms();
     if ("content" in terms) return terms;
     volume = terms.volume;
     note = `Your app restarts to use the new settings. ${terms.text}`;
-    return sendQuestion(keys, deployment, confirm, note, terms.prices);
+    return bindRestart(sendQuestion(keys, deployment, confirm, note, terms.prices), terms.target, agreedRestart);
   };
   const first = await question();
   if (first && "content" in first) return first;
@@ -113,7 +113,7 @@ export function registerSetEnvTool(server: McpServer): void {
         "After the change the app restarts and may be away for a short time; an app with an attached database always stops for a short time, and its data is kept. " +
         "An app with its own volume stops briefly and restarts in place, keeping the volume data. Varity refuses changes to PATH or how the start command runs. " +
         "Before anything is sent, the user is asked to confirm the setting names, the restart and the balance hold: the question states the amount Varity holds for the app and when it is released, and the price when the restart changes it or starts billing again. When the app or its price cannot be read, nothing is changed. " +
-        "If the answer is confirmation_required, show the user that question about the names, the restart and the hold, and call again with confirm: true (and the agreed price, if that answer gives one) only if they agree. " +
+        "If the answer is confirmation_required, show the user that question about the names, the restart and the hold, and call again with confirm: true, agreed_restart and any stated price only if they agree. " +
         "Call it once; do not repeat it on a timeout (check varity_deploy_status instead).",
       inputSchema: {
         deployment: deploymentRef()
@@ -136,9 +136,10 @@ export function registerSetEnvTool(server: McpServer): void {
           .optional()
           .describe("Set to true only after the user agreed to the setting names, the restart and the balance hold (needed when this editor cannot ask the user itself)."),
         agreed_monthly_max_usd: agreedRestartInput,
+        agreed_restart: restartTargetInput,
       },
     },
-    async ({ deployment, path, keys, env_file, confirm, agreed_monthly_max_usd }) =>
-      setEnv(server, deployment, path, env_file ?? ".env", [...new Set(keys)], confirm, agreed_monthly_max_usd)
+    async ({ deployment, path, keys, env_file, confirm, agreed_monthly_max_usd, agreed_restart }) =>
+      setEnv(server, deployment, path, env_file ?? ".env", [...new Set(keys)], confirm, agreed_monthly_max_usd, agreed_restart)
   );
 }

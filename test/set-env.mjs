@@ -52,7 +52,7 @@ async function run(name, args, routes, { roots = [WORKSPACE], elicit } = {}) {
   const asked = [];
   if (roots) client.setRequestHandler(ListRootsRequestSchema, async () => ({ roots: roots.map((r) => ({ uri: pathToFileURL(r).href })) }));
   if (elicit) client.setRequestHandler(ElicitRequestSchema, async (request) => { asked.push(request.params.message); return elicit; });
-  if (!elicit && !("confirm" in args)) args = name === "varity_set_env" ? { ...args, confirm: true } : withAgreement(name, args);
+  if (!elicit && !("confirm" in args) && name !== "varity_set_env") args = withAgreement(name, args);
   await client.connect(clientSide);
   const calls = [];
   const stderr = [];
@@ -68,6 +68,14 @@ async function run(name, args, routes, { roots = [WORKSPACE], elicit } = {}) {
     return { ok: status >= 200 && status < 300, status, json: async () => body };
   };
   try {
+    if (name === "varity_set_env" && !elicit && !("confirm" in args)) {
+      const first = await client.callTool({ name, arguments: args });
+      const question = JSON.parse(first.content[0].text);
+      assert.ok(calls.every(c => c.method === "GET"));
+      if (!question.data?.confirmation_required) return { out: question, raw: first.content[0].text, calls, stderr: stderr.join(""), asked };
+      args = { ...args, confirm: true, agreed_restart: question.data.agreed_restart };
+      calls.length = 0; // Subsequent assertions count the confirming call only.
+    }
     const result = await client.callTool({ name, arguments: args });
     return { out: JSON.parse(result.content[0].text), raw: result.content[0].text, calls, stderr: stderr.join(""), asked };
   } finally {
@@ -232,7 +240,7 @@ test("the tool takes names, not values, in its arguments", async () => {
   const { tools } = await client.listTools();
   await client.close();
   const tool = tools.find((t) => t.name === "varity_set_env");
-  assert.deepEqual(Object.keys(tool.inputSchema.properties).sort(), ["agreed_monthly_max_usd", "confirm", "deployment", "env_file", "keys", "path"]);
+  assert.deepEqual(Object.keys(tool.inputSchema.properties).sort(), ["agreed_monthly_max_usd", "agreed_restart", "confirm", "deployment", "env_file", "keys", "path"]);
   assert.match(tool.description, /the app restarts/);
 });
 
@@ -349,7 +357,7 @@ test("J-19, ux402 finding 12: the confirm question states the held amount from t
   assert.ok(result.asked[0].includes(RESTART), result.asked[0]);
 
   const changed = { "PATCH /api/deployments/shop/env": ACCEPTED, "GET /api/deployments/shop": [200, { deployment: { id: "shop", runtime: "dynamic", billing: { state: "active", fixed_monthly_cost_usd: 7, monthlyTotalUsdE8: "900000000" } } }] };
-  const patches = async (agreed) => (await run("varity_set_env", { deployment: "shop", path: dir, keys: ["API_KEY"], confirm: true, ...agreed }, changed)).calls.filter((call) => call.method === "PATCH").length;
+  const patches = async (agreed) => (await run("varity_set_env", { deployment: "shop", path: dir, keys: ["API_KEY"], ...agreed }, changed)).calls.filter((call) => call.method === "PATCH").length;
   assert.equal(await patches({}), 0, "a restart that changes the price needs the new price agreed");
   assert.equal(await patches({ agreed_monthly_max_usd: 9 }), 1);
 
