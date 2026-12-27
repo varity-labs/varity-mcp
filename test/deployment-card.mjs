@@ -161,6 +161,16 @@ async function initialized(origin = "https://host.example", clock) {
   return frame;
 }
 
+test("card: volume restarts interrupt service but keep data, and cannot ship new code", async () => {
+  const frame = await initialized();
+  const result = CARD_RESULT("https://shop.varity.app");
+  result.params.structuredContent.own_volume = true;
+  frame.dispatch(result);
+  assert.match(frame.element("volume").textContent, /stops.*restart.*volume.*kept.*cannot.*new version/i);
+  frame.dispatch(CARD_RESULT("https://other.varity.app"));
+  assert.equal(frame.element("volume").textContent, "");
+});
+
 test("card: messages from any sender other than the parent frame are dropped", async () => {
   const frame = cardFrame();
   const init = frame.sent[0].message;

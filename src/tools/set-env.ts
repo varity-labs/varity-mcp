@@ -7,7 +7,7 @@ import { INFRASTRUCTURE } from "../utils/endpoints.js";
 import { withoutValues } from "../utils/redact.js";
 import { sendQuestion, ENV_KEY, projectEnvReader } from "./env-file.js";
 import { deploymentRef } from "../utils/deployment-ref.js";
-import { readAppToRestart, restartTerms } from "./deploy-price.js";
+import { restartReader, volumeRestartRefused } from "./deploy-price.js";
 import { agreedRestartInput, askBeforePaying, type Asked } from "../utils/ask-user.js";
 
 /**
@@ -24,19 +24,12 @@ export async function setEnv(
 ) {
   // Said before and after the change: it restarts the app (V9-1/V9-3), what visitors notice, a new price, and what it holds from the balance.
   let note = "";
+  let volume = false;
+  const readTerms = restartReader(deployment, agreedUsd, true);
   const question = async (): Promise<Asked> => {
-    // Read the app first (J-19): a static site has no settings, so nothing is asked or sent.
-    const app = await readAppToRestart(deployment);
-    if ("content" in app) return app;
-    if (app.runtime === "static") {
-      return errorResponse(
-        "STATIC_SITE_HAS_NO_SETTINGS",
-        `${deployment} is a static site: it is served as files, so it has no settings to change. Settings work on apps that run a server. Nothing was changed.`,
-        "Tell the user plainly. If the site needs a secret at build time, it cannot hold one safely as a static site; it would need to run as an app with a server."
-      );
-    }
-    const terms = restartTerms(deployment, app, agreedUsd, true);
+    const terms = await readTerms();
     if ("content" in terms) return terms;
+    volume = terms.volume;
     note = `Your app restarts to use the new settings. ${terms.text}`;
     return sendQuestion(keys, deployment, confirm, note, terms.prices);
   };
@@ -44,10 +37,10 @@ export async function setEnv(
   if (first && "content" in first) return first;
   const read = await projectEnvReader(server)(projectPath, envFile, keys, () => askBeforePaying(server, first, question));
   if (!read.ok) return read.response;
-  return withoutValues(await sendEnv(deployment, read.env, keys, note), Object.values(read.env));
+  return withoutValues(await sendEnv(deployment, read.env, keys, note, volume), Object.values(read.env));
 }
 
-async function sendEnv(deployment: string, env: Record<string, string>, keys: string[], note: string) {
+async function sendEnv(deployment: string, env: Record<string, string>, keys: string[], note: string, volume: boolean) {
   try {
     const accepted = await updateDeploymentEnv(deployment, env);
     const count = keys.length;
@@ -60,14 +53,14 @@ async function sendEnv(deployment: string, env: Record<string, string>, keys: st
         run_id: accepted.run_id ?? null,
         total_keys: accepted.env?.count ?? null,
       },
-      `Saved ${count} setting${count === 1 ? "" : "s"} (${[...keys].sort().join(", ")}) on ${deployment}. ${note} ` +
+      `Accepted ${count} setting${count === 1 ? "" : "s"} (${[...keys].sort().join(", ")}) on ${deployment}. ${note} ` +
         "Check progress with varity_deploy_status."
     );
   } catch (err) {
     // No answer, or a server-side failure (the gateway's 5xx env_update_failed
     // includes a timed-out hand-off that may already be running): the change
     // may have arrived, so read the status and never resend.
-    if (err instanceof VarityPublicApiError && (err.code === "VARITY_API_UNREACHABLE" || (err.status ?? 0) >= 500)) {
+    if (err instanceof VarityPublicApiError && (err.code === "VARITY_API_UNREACHABLE" || err.status === 408 || (err.status ?? 0) >= 500)) {
       let state = "unknown";
       try {
         const app = await getDeployment(deployment);
@@ -89,6 +82,7 @@ async function sendEnv(deployment: string, env: Record<string, string>, keys: st
       );
     }
     if (err instanceof VarityPublicApiError) {
+      if (volume && err.status === 409) return volumeRestartRefused(err, true);
       // Never pass the gateway's 4xx wording through (J-19): a plain cause and a next step that can succeed.
       const retryable = err.served?.retryable === true;
       const cause = err.status === 409
@@ -117,6 +111,7 @@ export function registerSetEnvTool(server: McpServer): void {
         "Pass the app, the project folder and the setting NAMES; the values are read from the file on this computer and " +
         "never go through chat. Never ask the user to type a value into chat: ask them to put it in .env. " +
         "After the change the app restarts and may be away for a short time; an app with an attached database always stops for a short time, and its data is kept. " +
+        "An app with its own volume stops briefly and restarts in place, keeping the volume data. Varity refuses changes to PATH or how the start command runs. " +
         "Before anything is sent, the user is asked to confirm the setting names, the restart and the balance hold: the question states the amount Varity holds for the app and when it is released, and the price when the restart changes it or starts billing again. When the app or its price cannot be read, nothing is changed. " +
         "If the answer is confirmation_required, show the user that question about the names, the restart and the hold, and call again with confirm: true (and the agreed price, if that answer gives one) only if they agree. " +
         "Call it once; do not repeat it on a timeout (check varity_deploy_status instead).",

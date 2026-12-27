@@ -403,7 +403,7 @@ export function registerDeployTool(server: McpServer, localSource?: LocalSource)
     "varity_deploy",
     {
       title: "Deploy to Production",
-      description: deployDescription(Boolean(localSource)),
+      description: deployDescription(Boolean(localSource)) + " Exception: apps with their own volume can restart in place with varity_redeploy, but new versions need a separate app name.",
       inputSchema: {
         ...(localSource ? pathInput : {}),
         repo_url: z
@@ -441,7 +441,7 @@ export function registerDeployTool(server: McpServer, localSource?: LocalSource)
           .int()
           .optional()
           .describe(
-            "Persistent volume size in GB for the app container. An app with its own volume cannot be restarted or given new settings or a new version. " +
+            "Persistent volume size in GB for the app container. Restarts and permitted settings changes interrupt service but keep volume data. A new version needs a separate app name. " +
             "Use for stateful apps (databases, n8n, Ghost, etc.). Requires volume_path."
           ),
         volume_path: z

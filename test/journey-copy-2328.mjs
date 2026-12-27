@@ -214,7 +214,7 @@ test("J-20: each failed state leads with plain words, never raw codes or 'URL no
   assert.match(list.message, /Most recent: z \(failed\)\. The build failed, so the app is not online\.$/);
 });
 
-test("own-volume preflight refuses confirmed settings, restart and replacement without a write", async () => {
+test("own-volume preflight refuses unpriced restarts and settings, and every replacement without a write", async () => {
   for (const [tool, args] of [
     ["varity_redeploy", { name: "shop" }],
     ["varity_set_env", { deployment: "shop", path: "/tmp", keys: ["API_KEY"], confirm: true }],
@@ -224,7 +224,7 @@ test("own-volume preflight refuses confirmed settings, restart and replacement w
     const out = await call(tool, args, {
       "/api/deployments/shop": [200, { deployment: { id: "shop", status: "live", own_volume: true } }],
     }, calls);
-    assert.equal(out.error?.code, "OWN_VOLUME_UNSUPPORTED", JSON.stringify(out));
+    assert.equal(out.error?.code, tool === "varity_deploy" ? "OWN_VOLUME_UNSUPPORTED" : "APP_NOT_READ", JSON.stringify(out));
     assert.deepEqual(calls, [["GET", "/api/deployments/shop"]]);
   }
 });

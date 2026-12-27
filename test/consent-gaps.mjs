@@ -533,13 +533,13 @@ test("two identical confirming calls of a template without a name create one app
   assert.deepEqual([asked.asked.length, asked.sent.length], [1, 1]);
 });
 
-test("an app with a volume of its own is refused before any question: Varity takes no new version of it", async () => {
+test("an app with a volume of its own is refused before any replacement question", async () => {
   const own = { ...priced(7, 56), ...demo(20), [APP]: live(PAID, { resource_profile: { persistent_storage_gb: 5, attached_resources: [] } }) };
-  for (const [tool, args, server] of [["varity_deploy", REPO], ["varity_deploy", REPO, REMOTE], ["varity_deploy_template", DEMO], ...RESTARTS]) {
+  for (const [tool, args, server] of [["varity_deploy", REPO], ["varity_deploy", REPO, REMOTE], ["varity_deploy_template", DEMO]]) {
     for (const dialog of [undefined, YES]) {
       const { out, sent, asked, text } = await call(tool, args, own, { server, dialog });
       assert.deepEqual([out.error?.code, sent, asked], ["APP_HAS_OWN_VOLUME", [], []], tool);
-      assert.match(text, /acme-app keeps its data on its own 5 GB volume.*refuses a restart and every new version.*Nothing was sent or changed\./);
+      assert.match(text, /acme-app keeps its data on its own 5 GB volume.*new version.*Nothing was sent or changed\./);
     }
   }
 });

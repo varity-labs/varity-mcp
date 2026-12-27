@@ -91,6 +91,21 @@ function assertNoValues(result) {
   }
 }
 
+test("volume settings: only approved names are merged once and acceptance points to status", async () => {
+  const result = await run("varity_set_env", {
+    deployment: "shop", path: project({ ".env": ENV_TEXT }), keys: ["API_KEY"], agreed_monthly_max_usd: 7,
+  }, {
+    "GET /api/deployments/shop": [200, { deployment: { id: "shop", runtime: "dynamic", own_volume: true, billing: { state: "active", fixed_monthly_cost_usd: 7 } } }],
+    "PATCH /api/deployments/shop/env": ACCEPTED,
+  });
+  assert.deepEqual(result.calls.map(c => c.method), ["GET", "PATCH"]);
+  assert.deepEqual(result.calls[1].body, { env: { API_KEY: SECRET } });
+  assert.deepEqual(result.out.data.keys_set, ["API_KEY"]);
+  assert.equal(result.out.data.run_id, "run-1");
+  assert.match(result.out.message, /accepted.*varity_deploy_status/i);
+  assertNoValues(result);
+});
+
 test("one PATCH with all requested keys, merge only, says the app restarts; values never echoed", async () => {
   const dir = project({ ".env": ENV_TEXT });
   const result = await run("varity_set_env", { deployment: "shop", path: dir, keys: ["API_KEY", "OTHER"] }, {

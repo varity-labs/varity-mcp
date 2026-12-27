@@ -92,7 +92,7 @@ export const DEPLOYMENT_CARD_HTML = `<!doctype html>
     if (card.status === "deleting" || card.status === "deleted") card = { ...card, url: null };
     current = card;
     showServing();
-    text("volume", card.own_volume ? "This app has its own volume. Restart and settings changes are unavailable." : "");
+    text("volume", card.own_volume ? "This app stops briefly to restart in place, including after permitted settings changes. Data on its volume is kept. You cannot replace it with a new version." : "");
     text("name", card.app_name || card.id || "Deployment");
     text("price", card.monthly_price_usd ? "$" + card.monthly_price_usd + " per month" + (card.billing_model ? " (" + card.billing_model.replace(/_/g, " ") + ")" : "") : "Monthly price not served yet");
     var status = String(card.status || "accepted").toLowerCase();

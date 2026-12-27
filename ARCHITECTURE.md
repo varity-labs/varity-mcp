@@ -90,7 +90,7 @@ The registry is `src/toolsets/local.ts` (stdio, 31 tools) and `src/toolsets/remo
 | Deploy a folder by upload (stdio) | `varity_deploy` | `src/tools/pack.ts`, `src/utils/source-archive.ts` | `POST /api/deployments/sources`, `PUT <upload_url>` | Explicit `path` only; secret paths stay local; the key goes only to a `/api/` upload URL |
 | Deploy a folder as a private copy (stdio) | `varity_deploy` | `src/tools/deploy-private-copy.ts` | `/api/github/hosted-repositories`, `/api/github/changes`, `/v1/deployment-approvals` | Caps and deadlines are checked before any call; a same-name live app needs replace consent |
 | Status, logs, metrics, card | `varity_deploy_status`, `varity_deploy_logs`, `varity_deployment_metrics`, `varity_show_deployment` (hosted) | `src/tools/deploy-status.ts`, `deploy-logs.ts`, `deployment-metrics.ts`, `show-deployment.ts` | `GET /api/deployments/:id`, `/:id/logs`, `/:id/metrics`, `/runs/:id`, `/runs/:id/logs` | Terminal runs end Deploying. First failure: Failed. Failed updates with `active_release_id` keep the prior release and evidence. Unknown: `null` or `"unavailable"`. |
-| Delete and redeploy | `varity_delete_deployment`, `varity_redeploy` | `src/tools/delete-deployment.ts`, `redeploy.ts` | `DELETE /api/deployments/:id`, `POST .../redeploy` | Queue private copy removal first; never block delete. `source_copy` reports missing or unread copies. Block replace, restart and settings before submission if `own_volume: true` |
+| Delete and redeploy | `varity_delete_deployment`, `varity_redeploy` | `src/tools/delete-deployment.ts`, `redeploy.ts` | `DELETE /api/deployments/:id`, `POST .../redeploy` | Queue private copy removal first; never block delete. `source_copy` reports missing or unread copies. Own volume: restart in place with consent, never replace |
 | CPU and GPU VMs | `varity_machines_*` | `src/tools/machines.ts` | `POST /api/pricing/machine-quote`, `/api/machines` | Track the accepted `operation_id` and wait for billing to stop. Access remains unverified without termination proof |
 | Templates | `varity_list_templates`, `varity_template_info`, `varity_deploy_template` (+ 3 `*_agent` aliases) | `src/tools/agent.ts`, `env-file.ts` | `/api/templates`, `/api/templates/:id/deploy` | Private templates are refused; required env comes from the project's `.env` |
 | App settings and domains (stdio) | `varity_set_env`, `varity_domain_*` | `src/tools/set-env.ts`, `domain.ts`, `src/utils/redact.ts` | `PATCH /api/deployments/:id/env`, `/api/deployments/:id/domain` | Values never pass through chat or output (`withoutValues`) |
@@ -232,20 +232,18 @@ or release state.
   creates and replacements with settings.
   A machine's `authorization_usd` is its hold and minimum charge after
   start. Only deletion ends billing. The
-  gateway locks an app's price again at each start, so `varity_set_env` and
-  `varity_redeploy` read the app first (`restartTerms`): when the app, its price
-  or its billing state is not read, nothing is sent (`APP_NOT_READ`), and a new
-  price or stopped billing requires consent. No route serves the paid-app
-  deletion minimum, so omit its amount.
-- The question says what visitors notice (`visitors`, from the served
-  `resource_profile.attached_resources`): the old copy stays in place, but with an
-  attached database it stops for a short time, as any app may after a settings
-  change. An app with its own volume takes no new
-  version and is refused unasked (`OWN_VOLUME_UNSUPPORTED` for `own_volume`,
-  `APP_HAS_OWN_VOLUME` for positive profile storage). The platform refuses a
-  version that leaves out the stored data (409 `persistent_data_would_be_lost`),
-  not one without Redis. `varity_set_env` always asks,
-  `varity_redeploy` when the app stops or its price changes.
+  gateway locks price at each start. `restartReader` refuses unread apps,
+  prices or billing states (`APP_NOT_READ`) and changes to app identity or
+  volume presence during consent. `varity_set_env` always asks; `varity_redeploy`
+  asks for downtime, changed price or resumed billing. No route serves the
+  paid-app deletion minimum, so omit it.
+- `visitors` warns of downtime with attached databases or settings changes.
+  Versions omitting a database are refused (`persistent_data_would_be_lost`),
+  unlike Redis. Own volume (`own_volume` or positive profile storage) blocks
+  replacement. POST redeploy restarts the saved release in place; PATCH env
+  merges named settings. Both require consent to downtime, kept volume data
+  and exact price/hold. The server refuses start-command changes. On 409
+  check status; only `retryable: true` suggests waiting. Never resend blindly.
 - No deploy or template replaces a live app name without consent: the
   `replaceQuestion` (after the local caps, before the first request) goes
   through `askBeforePaying`. It reads the app under the gateway's

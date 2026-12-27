@@ -6,7 +6,7 @@ import { lifecycleAcceptance } from "../utils/lifecycle-acceptance.js";
 import { INFRASTRUCTURE } from "../utils/endpoints.js";
 import { deploymentRef } from "../utils/deployment-ref.js";
 import { agreedRestartInput, askBeforePaying, changeQuestion, type Asked } from "../utils/ask-user.js";
-import { readAppToRestart, restartHold, restartTerms } from "./deploy-price.js";
+import { restartReader, restartHold, volumeRestartRefused } from "./deploy-price.js";
 
 /** `varity_redeploy` → `POST /api/deployments/:name/redeploy` through the one public-API client. */
 export async function redeployAccepted(
@@ -31,8 +31,10 @@ export function registerRedeployTool(server: McpServer): void {
       title: "Restart an App's Last Release",
       description:
         "Restart an app that is ALREADY deployed from its last successful release, at that release's saved commit " +
-        "and configuration. The app keeps the same deployment and URL. It does not pick up new commits: to ship new " +
-        "code, push it and call varity_deploy again with the same app_name. An app with no successful release cannot " +
+        "and configuration. The app keeps the same deployment and URL. It does not pick up new commits. " +
+        "An app with its own volume stops briefly and restarts in place, keeping its volume data. Ask first. " +
+        "A new version needs a separate app name in that case. For other apps, push new code and call " +
+        "varity_deploy again with the same app_name. An app with no successful release cannot " +
         "be restarted. Redeploy restarts dynamic and container apps only; for a static site, push the change and " +
         "call varity_deploy again with the same app_name. Configure secrets through an approved secret-safe interface. " +
         "To create a NEW deployment instead, use varity_deploy. " +
@@ -52,13 +54,14 @@ export function registerRedeployTool(server: McpServer): void {
       },
     },
     async ({ name, confirm, agreed_monthly_max_usd }) => {
+      let volume = false;
       try {
         let hold = "";
+        const readTerms = restartReader(name, agreed_monthly_max_usd);
         const read = async (): Promise<Asked> => {
-          const app = await readAppToRestart(name);
-          if ("content" in app) return app;
-          const terms = restartTerms(name, app, agreed_monthly_max_usd);
+          const terms = await readTerms();
           if ("content" in terms) return terms;
+          volume = terms.volume;
           hold = terms.hold;
           return terms.asks ? changeQuestion({
             question: `Restart ${name}? ${terms.text}`, prices: terms.prices, yes: "Yes, restart the app", confirm, data: { app_name: name },
@@ -74,6 +77,12 @@ export function registerRedeployTool(server: McpServer): void {
             `No deployment found with name "${name}".`,
             `Check the exact name with varity_deploy_status or at ${INFRASTRUCTURE.DASHBOARD}.`
           );
+        }
+        if (volume && err instanceof VarityPublicApiError) {
+          if (err.status === 409) return volumeRestartRefused(err);
+          if (!err.status || err.status === 408 || err.status >= 500) {
+            return errorResponse(err.code, "The restart is unconfirmed.", "Do not repeat the request. Check varity_deploy_status first.");
+          }
         }
         if (err instanceof VarityPublicApiError && (err.status === 409 || err.status === 501)) {
           // A static site's release cannot be restarted: 409/501, retryable:false (E1 journey 3). A 409 can

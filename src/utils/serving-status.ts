@@ -1,5 +1,3 @@
-import { errorResponse } from "./responses.js";
-
 export interface ServingStatus {
   state: "live" | "not_responding" | "unverified";
   checked_at: string | null;
@@ -28,12 +26,4 @@ export function servingStatus(row: {
 export function servingLabel(proof: ServingStatus): string {
   if (proof.state === "unverified") return "Unverified";
   return `${proof.state === "live" ? "Live" : "Not responding"} (checked ${proof.checked_at})`;
-}
-
-export function ownVolumeRefusal() {
-  return errorResponse(
-    "OWN_VOLUME_UNSUPPORTED",
-    "This app has its own volume. Varity cannot restart it, change its settings or replace it yet. Nothing was sent.",
-    "Keep this app or deploy a separate app under another name. Deleting the original permanently deletes its data."
-  );
 }

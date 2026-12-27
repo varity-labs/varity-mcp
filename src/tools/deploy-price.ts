@@ -4,7 +4,7 @@ import { INFRASTRUCTURE } from "../utils/endpoints.js";
 import { monthlyMaximum, usd } from "../utils/money.js";
 import { noPrice, type Answers, type Asked, type AskedPrice } from "../utils/ask-user.js";
 import { errorResponse } from "../utils/responses.js";
-import { ownVolumeRefusal as unsupportedVolume, servingLabel, servingStatus } from "../utils/serving-status.js";
+import { servingLabel, servingStatus } from "../utils/serving-status.js";
 
 /**
  * What a deploy or a restart costs and holds, in plain words, and the question
@@ -198,15 +198,19 @@ function replaceData(app: PublicDeployment): string {
   ].filter(Boolean).join(" ");
 }
 
-/** The platform updates no app whose own container has a volume, so nothing is asked about one; null for any other app. */
+/** Either storage signal rules out replacement, not a restart of the saved release. */
+function hasOwnVolume(app: PublicDeployment) {
+  return app.own_volume === true || (app.resource_profile?.persistent_storage_gb ?? 0) > 0;
+}
+
 function ownVolumeRefusal(name: string, app: PublicDeployment, action: string) {
-  if (app.own_volume === true) return unsupportedVolume();
+  if (!hasOwnVolume(app)) return null;
   const gb = app.resource_profile?.persistent_storage_gb ?? 0;
-  return gb > 0 ? errorResponse(
-    "APP_HAS_OWN_VOLUME",
-    `${name} keeps its data on its own ${gb} GB volume, which cannot move to a new copy of the app, so Varity refuses a restart and every new version of it. Nothing was sent or changed.`,
-    action
-  ) : null;
+  return errorResponse(
+    app.own_volume === true ? "OWN_VOLUME_UNSUPPORTED" : "APP_HAS_OWN_VOLUME",
+    `${name} keeps its data on its own ${gb > 0 ? `${gb} GB ` : ""}volume. Varity cannot replace it with a new version. Nothing was sent or changed.`,
+    `${action} To restart the saved release in place, use varity_redeploy. Deleting the original permanently deletes its data.`
+  );
 }
 
 /** A live app's price now and after its next start. */
@@ -273,7 +277,7 @@ const notRead = (what: string, name: string, recorded = true) => errorResponse(
 );
 
 /** The app a restart is about, or the refusal when it was not read: nothing is sent then. */
-export async function readAppToRestart(name: string): Promise<PublicDeployment | ReturnType<typeof errorResponse>> {
+async function readAppToRestart(name: string): Promise<PublicDeployment | ReturnType<typeof errorResponse>> {
   try {
     return await getDeployment(name, APP_READ_TIMEOUT_MS);
   } catch (err) {
@@ -290,30 +294,62 @@ export async function readAppToRestart(name: string): Promise<PublicDeployment |
 }
 
 /** What a restart does to a live app: `asks` is false when visitors, price and billing all stay as they are. */
-export interface RestartTerms { asks: boolean; text: string; prices: AskedPrice[]; hold: string }
+export interface RestartTerms { asks: boolean; text: string; prices: AskedPrice[]; hold: string; volume: boolean }
 
-/**
- * The terms of a restart (`varity_redeploy`, `varity_set_env`), or the refusal
- * when the price or the billing state is not served, or the platform would
- * refuse it: nothing is sent then.
- */
-export function restartTerms(name: string, app: PublicDeployment, agreed: number | undefined, settingsChange = false): RestartTerms | ReturnType<typeof errorResponse> {
-  const refusal = ownVolumeRefusal(name, app, `Tell the user. ${name} stays as it is; a change needs a separate app with another name.`);
-  if (refusal) return refusal;
+/** Bind the dialog's re-read to the same app and storage, even if the price is identical. */
+export function restartReader(name: string, agreed: number | undefined, settingsChange = false) {
+  let first: PublicDeployment | undefined;
+  return async () => {
+    const app = await readAppToRestart(name);
+    if ("content" in app) return app;
+    if (first && (first.id !== app.id || first.operation_deployment_id !== app.operation_deployment_id ||
+        hasOwnVolume(first) !== hasOwnVolume(app))) {
+      return errorResponse("APP_CHANGED", "The app or its storage changed. Nothing was sent.", "Check varity_deploy_status first.");
+    }
+    first = app;
+    if (settingsChange && app.runtime === "static") {
+      return errorResponse(
+        "STATIC_SITE_HAS_NO_SETTINGS",
+        `${name} is a static site: it is served as files, so it has no settings to change. Settings work on apps that run a server. Nothing was changed.`,
+        "Tell the user plainly. If the site needs a secret at build time, it cannot hold one safely as a static site; it would need to run as an app with a server."
+      );
+    }
+    return restartTerms(name, app, agreed, settingsChange);
+  };
+}
+
+function restartTerms(name: string, app: PublicDeployment, agreed: number | undefined, settingsChange: boolean): RestartTerms | ReturnType<typeof errorResponse> {
+  const volume = hasOwnVolume(app);
   const now = currentMonthly(app);
   // A static restart reaches the gateway's unsupported-restart response, not a plan change.
   const next = app.runtime === "static" ? now : nextMonthly(app.billing);
   const state = app.billing?.state;
   if (now === null || next === null) return notRead(`the price of ${name}`, name, false);
   if (state !== "active" && state !== "stopped") return notRead(`whether ${name} is billed right now`, name, false);
-  const newPrice = state === "stopped" || next !== now;
-  const stop = visitors(app, settingsChange);
+  const requirePrice = volume || state === "stopped" || next !== now;
+  const stop = volume ? "The app stops briefly while it restarts in place. Data on its volume is kept." : visitors(app, settingsChange);
+  const data = volume
+    ? "Files outside the volume can be lost." + (settingsChange ? " Varity refuses changes to PATH or how the start command runs." : "")
+    : restartData(app);
   const hold = restartHold(app.billing, next);
   return {
-    asks: newPrice || (stop !== "" && stop !== STAYS_ONLINE), hold,
-    text: [stop, priceChange(app.billing, now, next), restartData(app), hold].filter(Boolean).join(" "),
-    prices: newPrice ? [{ amount: next, agreed, argument: "agreed_monthly_max_usd" }] : [],
+    asks: requirePrice || (stop !== "" && stop !== STAYS_ONLINE), hold, volume,
+    text: [stop, priceChange(app.billing, now, next), data, hold].filter(Boolean).join(" "),
+    prices: requirePrice ? [{ amount: next, agreed, argument: "agreed_monthly_max_usd" }] : [],
   };
+}
+
+/** A public 409 is a refusal, not evidence that a replacement is safe. */
+export function volumeRestartRefused(err: VarityPublicApiError, settings = false) {
+  return errorResponse(
+    err.code,
+    `Varity refused the in-place ${settings ? "settings change" : "restart"}. Nothing was changed.`,
+    err.served?.retryable === true
+      ? "Wait for the current operation to finish. Check varity_deploy_status before asking the user to try again."
+      : "Do not repeat this request. Check varity_deploy_status. " +
+        (settings ? "Keep PATH and the start command unchanged. " : "") +
+        "Keep the original app and its volume. For a different version, use a separate app name."
+  );
 }
 
 /** In a month's last two hours (UTC) a start also holds the next month, until this month is billed. */
