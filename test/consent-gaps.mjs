@@ -279,7 +279,7 @@ test("R7 static: unknown dynamic components, missing rank or missing uplift neve
 test("R7 static: a restart reports the gateway remedy, not a missing server price", async () => {
   const result = await call("varity_redeploy", { name: "acme-app" }, {
     ...siteRoutes(0),
-    "POST /api/deployments/acme-app/redeploy": () => [409, { code: "restart_unavailable", message: "No restart." }],
+    "POST /api/deployments/d1/redeploy": () => [409, { code: "restart_unavailable", message: "No restart." }],
   });
   assert.equal(result.out.error.code, "restart_unavailable");
   assert.match(result.out.error.suggestion, /varity_deploy again with the same app_name/);

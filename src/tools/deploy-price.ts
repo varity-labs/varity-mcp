@@ -6,6 +6,7 @@ import { INFRASTRUCTURE } from "../utils/endpoints.js";
 import { monthlyMaximum, usd } from "../utils/money.js";
 import { noPrice, type Answers, type Asked, type AskedPrice, type Question } from "../utils/ask-user.js";
 import { errorResponse } from "../utils/responses.js";
+import { deploymentRef } from "../utils/deployment-ref.js";
 import { servingLabel, servingStatus } from "../utils/serving-status.js";
 
 /**
@@ -296,7 +297,7 @@ async function readAppToRestart(name: string): Promise<PublicDeployment | Return
 }
 
 /** What a restart does to a live app: `asks` is false when visitors, price and billing all stay as they are. */
-interface RestartTerms { asks: boolean; text: string; prices: AskedPrice[]; hold: string; volume: boolean; target: string }
+export interface RestartTerms { deploymentId: string; asks: boolean; text: string; prices: AskedPrice[]; hold: string; volume: boolean; target: string }
 
 export const restartTargetInput = z.string().optional().describe(
   "Copy agreed_restart from the confirmation_required answer only after consent. It identifies the app, storage and restart terms, not any setting values."
@@ -318,8 +319,8 @@ export function restartReader(name: string, agreed: number | undefined, keys?: s
   return async () => {
     const app = await readAppToRestart(name);
     if ("content" in app) return app;
-    if (typeof app.id !== "string" || !app.id.trim() || (app.operation_deployment_id != null &&
-        (typeof app.operation_deployment_id !== "string" || !app.operation_deployment_id.trim()))) {
+    if (!deploymentRef().safeParse(app.id).success || (app.operation_deployment_id != null &&
+        !deploymentRef().safeParse(app.operation_deployment_id).success)) {
       return notRead(`the deployment identity of ${name}`, name, false);
     }
     if (first && (first.id !== app.id || first.operation_deployment_id !== app.operation_deployment_id ||
@@ -360,7 +361,7 @@ function restartTerms(name: string, app: PublicDeployment, agreed: number | unde
   ])).digest("hex");
   return {
     asks: requirePrice || (stop !== "" && stop !== STAYS_ONLINE), hold, volume,
-    text, target,
+    text, target, deploymentId: app.operation_deployment_id ?? app.id,
     prices: requirePrice ? [{ amount: next, agreed, argument: "agreed_monthly_max_usd" }] : [],
   };
 }

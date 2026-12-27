@@ -171,7 +171,7 @@ test("a timeout is never resent: the tool reads the status instead", async () =>
   assert.equal(result.calls.filter((call) => call.method === "PATCH").length, 1);
   assert.ok(result.calls.some((call) => call.method === "GET" && call.path === "/api/deployments/shop"));
   assert.match(result.out.error.message, /redeploying/);
-  assert.match(result.out.error.suggestion, /Do not send the settings again yet/);
+  assert.match(result.out.error.suggestion, /Do not send the settings again\. .*status alone cannot confirm/);
   assertNoValues(result);
 });
 

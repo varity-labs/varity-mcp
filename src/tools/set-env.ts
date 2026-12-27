@@ -7,7 +7,7 @@ import { INFRASTRUCTURE } from "../utils/endpoints.js";
 import { withoutValues } from "../utils/redact.js";
 import { sendQuestion, ENV_KEY, projectEnvReader } from "./env-file.js";
 import { deploymentRef } from "../utils/deployment-ref.js";
-import { bindRestart, restartReader, restartTargetInput, volumeRestartRefused } from "./deploy-price.js";
+import { bindRestart, restartReader, restartTargetInput, volumeRestartRefused, type RestartTerms } from "./deploy-price.js";
 import { agreedRestartInput, askBeforePaying, type Asked } from "../utils/ask-user.js";
 
 /**
@@ -24,12 +24,12 @@ export async function setEnv(
 ) {
   // Said before and after the change: it restarts the app (V9-1/V9-3), what visitors notice, a new price, and what it holds from the balance.
   let note = "";
-  let volume = false;
+  let approved: RestartTerms | undefined;
   const readTerms = restartReader(deployment, agreedUsd, keys);
   const question = async (): Promise<Asked> => {
     const terms = await readTerms();
     if ("content" in terms) return terms;
-    volume = terms.volume;
+    approved = terms;
     note = `Your app restarts to use the new settings. ${terms.text}`;
     return bindRestart(sendQuestion(keys, deployment, confirm, note, terms.prices), terms.target, agreedRestart);
   };
@@ -37,12 +37,13 @@ export async function setEnv(
   if (first && "content" in first) return first;
   const read = await projectEnvReader(server)(projectPath, envFile, keys, () => askBeforePaying(server, first, question));
   if (!read.ok) return read.response;
-  return withoutValues(await sendEnv(deployment, read.env, keys, note, volume), Object.values(read.env));
+  if (!approved) return errorResponse("APP_NOT_READ", "No deployment was identified. Nothing was sent.", "Check varity_deploy_status.");
+  return withoutValues(await sendEnv(deployment, read.env, keys, note, approved), Object.values(read.env));
 }
 
-async function sendEnv(deployment: string, env: Record<string, string>, keys: string[], note: string, volume: boolean) {
+async function sendEnv(deployment: string, env: Record<string, string>, keys: string[], note: string, { deploymentId, volume }: RestartTerms) {
   try {
-    const accepted = await updateDeploymentEnv(deployment, env);
+    const accepted = await updateDeploymentEnv(deploymentId, env);
     const count = keys.length;
     return successResponse(
       {
@@ -60,10 +61,10 @@ async function sendEnv(deployment: string, env: Record<string, string>, keys: st
     // No answer, or a server-side failure (the gateway's 5xx env_update_failed
     // includes a timed-out hand-off that may already be running): the change
     // may have arrived, so read the status and never resend.
-    if (err instanceof VarityPublicApiError && (err.code === "VARITY_API_UNREACHABLE" || err.status === 408 || (err.status ?? 0) >= 500)) {
+    if (!(err instanceof VarityPublicApiError) || err.code === "VARITY_API_UNREACHABLE" || err.status === 408 || (err.status ?? 0) >= 500) {
       let state = "unknown";
       try {
-        const app = await getDeployment(deployment);
+        const app = await getDeployment(deploymentId);
         state = app.status === "live" ? servingLabel(servingStatus(app)) : app.status ?? "unknown";
       } catch {
         // The status read is best effort; the message below still says not to resend.
@@ -71,32 +72,28 @@ async function sendEnv(deployment: string, env: Record<string, string>, keys: st
       return errorResponse(
         "ENV_UPDATE_UNCONFIRMED",
         `Varity could not confirm the change, so it is not known whether the settings arrived. The app's status is now: ${state}.`,
-        "Do not send the settings again yet: call varity_deploy_status first. If the app is restarting, they arrived; only resend if it shows no restart."
+        `Do not send the settings again. Check varity_deploy_status with deployment_id "${deploymentId}". App status alone cannot confirm whether this change was applied.`
       );
     }
-    if (err instanceof VarityPublicApiError && err.code === "approval_required") {
+    if (err.code === "approval_required") {
       return errorResponse(
         err.code,
         "Varity needs the account owner's approval before it changes an app's settings, so nothing was changed.",
         `Set these values from the app's page in the Varity dashboard at ${INFRASTRUCTURE.DASHBOARD}.`
       );
     }
-    if (err instanceof VarityPublicApiError) {
-      if (volume && err.status === 409) return volumeRestartRefused(err, true);
-      // Never pass the gateway's 4xx wording through (J-19): a plain cause and a next step that can succeed.
-      const retryable = err.served?.retryable === true;
-      const cause = err.status === 409
-        ? `Varity did not change the settings on ${deployment}: another change to this app is still running, or this app does not take settings.`
-        : `Varity did not accept the settings change for ${deployment}.`;
-      return errorResponse(
-        err.code,
-        `${cause} Nothing was changed.`,
-        retryable
-          ? "Wait a minute, then try once more."
-          : "Check the app with varity_deploy_status. If a change is still running, wait until it finishes before trying again; otherwise tell the user the settings could not be changed."
-      );
-    }
-    return errorResponse("ENV_UPDATE_FAILED", "The settings could not be saved.", "Check the deployment with varity_deploy_status, then retry.");
+    if (volume && err.status === 409) return volumeRestartRefused(err, true);
+    // Never pass the gateway's 4xx wording through (J-19).
+    const cause = err.status === 409
+      ? `Varity did not change the settings on ${deployment}: another change to this app is still running, or this app does not take settings.`
+      : `Varity did not accept the settings change for ${deployment}.`;
+    return errorResponse(
+      err.code,
+      `${cause} Nothing was changed.`,
+      err.served?.retryable === true
+        ? "Wait a minute, then try once more."
+        : "Check the app with varity_deploy_status. If a change is still running, wait until it finishes before trying again; otherwise tell the user the settings could not be changed."
+    );
   }
 }
 

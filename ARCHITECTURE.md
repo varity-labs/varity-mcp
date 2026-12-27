@@ -231,21 +231,20 @@ or release state.
   Without a dialog both local tools require exact `agreed_env_keys` for
   creates and replacements with settings.
   A machine's `authorization_usd` is its hold and minimum charge after
-  start. Only deletion ends billing. The
-  gateway locks price at each start. `restartReader` refuses unread apps,
-  prices or billing states (`APP_NOT_READ`) and changes to app identity or
-  volume presence during consent. `varity_set_env` always asks; `varity_redeploy`
-  asks for downtime, changed price or resumed billing. No route serves the
-  paid-app deletion minimum, so omit it. Without a dialog, `agreed_restart`
-  must match the fresh app IDs, volume presence, terms and setting names
-  (never values), even if the new app would not ask.
+  start. Only deletion ends billing. Each start locks price. `restartReader`
+  requires app IDs, price and billing state (`APP_NOT_READ`); identity and
+  volume presence must not change. `varity_set_env` always asks; `varity_redeploy`
+  asks for downtime, repricing or resumed billing. Omit the unserved deletion
+  minimum. Without a dialog, `agreed_restart` binds IDs, volume, terms and
+  setting names, never values, even if the new app would not ask.
 - `visitors` warns of downtime with attached databases or settings changes.
   Versions omitting a database are refused (`persistent_data_would_be_lost`),
   unlike Redis. Own volume (`own_volume` or positive profile storage) blocks
-  replacement. POST redeploy restarts the saved release in place; PATCH env
-  merges named settings. Both require consent to downtime, kept volume data
-  and exact price/hold. The server refuses start-command changes. On 409
-  check status; only `retryable: true` suggests waiting. Never resend blindly.
+  replacement. Saved-release POST and settings PATCH restart in place after
+  downtime, data preservation and price/hold consent. The server bars command
+  changes. On 409 wait only if retryable. Writes and ambiguous PATCH reads use
+  `operation_deployment_id ?? id`, never the name. Status cannot prove delivery;
+  never resend.
 - No deploy or template replaces a live app name without consent: the
   `replaceQuestion` (after the local caps, before the first request) goes
   through `askBeforePaying`. It reads the app under the gateway's

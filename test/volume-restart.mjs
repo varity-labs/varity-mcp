@@ -18,9 +18,9 @@ writeFileSync(join(project, ".env"), "API_KEY=do-not-show\nOTHER=also-private\n"
 const app = "/api/deployments/shop";
 const run = "/api/deployments/runs/run-1";
 const agreed = { confirm: true, agreed_monthly_max_usd: 14 };
-const local = { name: "varity_redeploy", args: { name: "shop" }, write: `POST ${app}/redeploy` };
+const local = { name: "varity_redeploy", args: { name: "shop" }, write: "POST /api/deployments/d1/redeploy" };
 const remote = { ...local, server: { toolset: "remote", credentialProvider: async () => "k" } };
-const settings = { name: "varity_set_env", args: { deployment: "shop", path: project, keys: ["API_KEY"] }, write: `PATCH ${app}/env` };
+const settings = { name: "varity_set_env", args: { deployment: "shop", path: project, keys: ["API_KEY"] }, write: "PATCH /api/deployments/d1/env" };
 
 async function call(tool, { consent, storage = { own_volume: true }, dialog, changed, refusal } = {}) {
   const [server, transport] = InMemoryTransport.createLinkedPair();
@@ -38,6 +38,9 @@ async function call(tool, { consent, storage = { own_volume: true }, dialog, cha
   globalThis.fetch = async (url, init) => {
     const path = new URL(url).pathname;
     calls.push(`${init.method} ${path}`);
+    // The name is now bound to someone else's release. Only the approved ID can be used.
+    if (path.startsWith(`${app}/`)) return { ok: false, status: 409, json: async () => ({ code: "wrong_app" }) };
+    if (init.method === "PATCH" && refusal === "timeout") throw new DOMException("timeout", "AbortError");
     const deployment = { id: "d1", runtime: "dynamic", billing: { state: "active", fixed_monthly_cost_usd: 14 },
       ...storage, ...(asked.length ? changed : {}) };
     const [status, body] = init.method !== "GET"
@@ -57,6 +60,16 @@ async function call(tool, { consent, storage = { own_volume: true }, dialog, cha
 
 for (const tool of [local, remote, settings]) {
   const label = `${tool.server ? "remote" : "local"} ${tool.name}`;
+  test(`${label}: rebinding after the last GET never redirects a write to the name`, async () => {
+    const storage = { own_volume: true, operation_deployment_id: "stable" };
+    const dialog = { action: "accept", content: { confirm: true } };
+    const result = await call(tool, { storage, dialog });
+    const write = tool === settings ? "PATCH /api/deployments/stable/env" : "POST /api/deployments/stable/redeploy";
+    assert.deepEqual(result.calls, [`GET ${app}`, `GET ${app}`, write, ...(tool === settings ? [] : [`GET ${run}`])]);
+    assert.match(result.out.message, /shop/);
+    const gone = await call(tool, { storage, dialog, refusal: [404, { code: "deployment_not_found" }] });
+    assert.deepEqual(gone.calls, [`GET ${app}`, `GET ${app}`, write]);
+  });
   test(`${label}: two-call consent cannot follow the name to another app or storage configuration`, async () => {
     const volume = { own_volume: true, operation_deployment_id: "op1" };
     const plain = { own_volume: false, resource_profile: { attached_resources: [] } };
@@ -131,6 +144,23 @@ for (const tool of [local, remote, settings]) {
     }
   });
 }
+
+test("ambiguous PATCH checks only the stable ID; neither live nor restarting proves delivery", async () => {
+  for (const status of ["live", "redeploying"]) {
+    const storage = { own_volume: true, operation_deployment_id: "stable", status };
+    const consent = { ...agreed, agreed_restart: (await call(settings, { storage })).out.data.agreed_restart };
+    for (const refusal of ["timeout", [503, { code: "env_update_failed", retryable: true }]]) {
+      const { calls, out } = await call(settings, { storage, consent, refusal });
+      // The public client checks 503 codes against the served billing policy.
+      const billing = refusal === "timeout" ? [] : ["GET /api/pricing"];
+      assert.deepEqual(calls, [`GET ${app}`, "PATCH /api/deployments/stable/env", ...billing, "GET /api/deployments/stable"]);
+      assert.equal(out.error.code, "ENV_UPDATE_UNCONFIRMED");
+      assert.match(out.error.message, /not known whether/);
+      assert.doesNotMatch(out.error.suggestion, /they arrived|resend|retry|try again/i);
+      assert.match(out.error.suggestion, /Do not send.*varity_deploy_status.*stable/);
+    }
+  }
+});
 
 test("tool discovery distinguishes restarting the saved version from replacing a volume app", async () => {
   const [server, transport] = InMemoryTransport.createLinkedPair();

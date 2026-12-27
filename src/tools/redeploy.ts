@@ -6,9 +6,9 @@ import { lifecycleAcceptance } from "../utils/lifecycle-acceptance.js";
 import { INFRASTRUCTURE } from "../utils/endpoints.js";
 import { deploymentRef } from "../utils/deployment-ref.js";
 import { agreedRestartInput, askBeforePaying, changeQuestion, type Asked } from "../utils/ask-user.js";
-import { bindRestart, restartReader, restartHold, restartTargetInput, volumeRestartRefused } from "./deploy-price.js";
+import { bindRestart, restartReader, restartHold, restartTargetInput, volumeRestartRefused, type RestartTerms } from "./deploy-price.js";
 
-/** `varity_redeploy` → `POST /api/deployments/:name/redeploy` through the one public-API client. */
+/** `varity_redeploy` → `POST /api/deployments/:id/redeploy` through the one public-API client. */
 export async function redeployAccepted(
   name: string,
   accepted: Awaited<ReturnType<typeof redeploy>>,
@@ -55,15 +55,13 @@ export function registerRedeployTool(server: McpServer): void {
       },
     },
     async ({ name, confirm, agreed_monthly_max_usd, agreed_restart }) => {
-      let volume = false;
+      let approved: RestartTerms | undefined;
       try {
-        let hold = "";
         const readTerms = restartReader(name, agreed_monthly_max_usd);
         const read = async (): Promise<Asked> => {
           const terms = await readTerms();
           if ("content" in terms) return terms;
-          volume = terms.volume;
-          hold = terms.hold;
+          approved = terms;
           // A confirming call must not fall through if the new app needs no question.
           if (!terms.asks && !confirm && agreed_restart === undefined && agreed_monthly_max_usd === undefined) return null;
           return bindRestart(changeQuestion({
@@ -72,16 +70,17 @@ export function registerRedeployTool(server: McpServer): void {
         };
         const declined = await askBeforePaying(server, await read(), read);
         if (declined) return declined;
-        return await redeployAccepted(name, await redeploy(name), hold);
+        if (!approved) return errorResponse("APP_NOT_READ", "No deployment was identified. Nothing was sent.", "Check varity_deploy_status.");
+        return await redeployAccepted(name, await redeploy(approved.deploymentId), approved.hold);
       } catch (err) {
         if (err instanceof VarityPublicApiError && err.status === 404) {
           return errorResponse(
             "DEPLOYMENT_NOT_FOUND",
-            `No deployment found with name "${name}".`,
-            `Check the exact name with varity_deploy_status or at ${INFRASTRUCTURE.DASHBOARD}.`
+            `The deployment identified for "${name}" was not found.`,
+            `Check the deployment with varity_deploy_status or at ${INFRASTRUCTURE.DASHBOARD}.`
           );
         }
-        if (volume && err instanceof VarityPublicApiError) {
+        if (approved?.volume && err instanceof VarityPublicApiError) {
           if (err.status === 409) return volumeRestartRefused(err);
           if (!err.status || err.status === 408 || err.status >= 500) {
             return errorResponse(err.code, "The restart is unconfirmed.", "Do not repeat the request. Check varity_deploy_status first.");
