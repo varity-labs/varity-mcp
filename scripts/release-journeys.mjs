@@ -135,7 +135,9 @@ function validStep(step) {
     && [step.retries, step.approvals, step.switches, step.prompts, step.actions, step.tools]
       .every(n => integer(n, 100_000))
     && step.clarity === true && step.plainLanguage === true
-    && (step.task.startsWith("E") ? step.recovery === "verified" : ["none", "verified"].includes(step.recovery));
+    && (step.task.startsWith("E")
+      ? step.costMicros === 0 && step.recovery === "verified"
+      : ["none", "verified"].includes(step.recovery));
 }
 
 function failureRecord(row) {
