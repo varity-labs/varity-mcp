@@ -114,15 +114,18 @@ independent inspection, not by copying expected fields as in this illustration.
   `vscode-insiders`, `windsurf`, `claude-code`, `claude-desktop`, `codex`,
   `opencode`. Cross each surface with P1–P7, `brand-new`/`free`/`paid`,
   `first`/`returning` and T0–T10/E1–E10. Each attempt plans 1–21 unique tasks.
-  Require three independent successes for T1, T2, T3, T4 and T10, one for
-  each other cell, no failed trials. One unreachable task needs one
+  For each surface/persona/tier/visit require three distinct successful trials
+  each containing the applicable core path T1 → T2 → T3 → T4 → T10 in order.
+  Never pool fragments across registrations. Each other task needs one success;
+  no failed trials. One unreachable task needs one
   `{cell:"bare:P1:brand-new:first:E10", reason:"device-incompatible",
   reviewer:"examiner", evidence:<unique SHA256>}` in the sealed inventory.
   Other reasons: `unsupported-client`, `tier-ineligible`. Reviewer cannot be
   custodian, operator or grader. No wildcards, overlap, all-exempt matrix or
   exemptions for missing access or missing evidence.
 * **Observations:** exactly one per attempt (maximum 10,000), identical binding,
-  `sealedAt < at <= now < expiresAt`. One step per planned task. Evidence is
+  `sealedAt < at <= now < expiresAt`. One step per planned task in the sealed
+  order, including non-core tasks. Evidence is
   the SHA256 reference to the independently retained record, including literal
   copy, prompts/actions, step timing, outcomes and failure owner file:line.
   Counts are integers 0–100,000, elapsed time 1–86,400,000 ms and actual cost

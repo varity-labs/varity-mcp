@@ -83,6 +83,43 @@ test("candidate: 630 independent real-client shaped trials including the Ops pro
   assert.deepEqual(report.drift, []);
 });
 
+test("resealing an array surface cannot satisfy a string surface", () => {
+  const data = fixture();
+  data.inventory.attempts[0].binding.surface = ["bare"];
+  data.observations[0].binding.surface = ["bare"];
+  assert.equal(run("candidate", data, digest(data.inventory)).pass, false);
+});
+
+test("three split paths cannot substitute for three complete core trials", () => {
+  const { inventory, observations, ...rest } = fixture();
+  for (let i = 0; i < 3; i++) {
+    const tail = structuredClone(inventory.attempts[i]);
+    tail.binding.id = `tail-${i}`;
+    tail.registration.scenario_id = tail.binding.scenario_id = `p1a-brand-new-mcp-stdio-fffffff${i}`;
+    tail.tasks = inventory.attempts[i].tasks.splice(3, 2);
+    inventory.attempts.push(tail);
+    observations.push({ ...observations[i], binding: tail.binding, evidence: digest(`tail-${i}`),
+      steps: observations[i].steps.splice(3, 2) });
+  }
+  const result = run("candidate", { inventory, observations, ...rest }, digest(inventory));
+  assert.equal(result.pass, false);
+  assert.ok(result.reasons.includes("coverage"));
+});
+
+test("reversing observed steps fails even with unchanged registrations and seals", () => {
+  const data = fixture();
+  const seal = digest(data.inventory);
+  for (const row of data.observations) row.steps.reverse();
+  assert.equal(run("candidate", data, seal).pass, false);
+});
+
+test("sealing an out-of-order core path does not make it valid", () => {
+  const data = fixture();
+  data.inventory.attempts[1].tasks.reverse();
+  data.observations[1].steps.reverse();
+  assert.equal(run("candidate", data, digest(data.inventory)).pass, false);
+});
+
 function prior() {
   const data = fixture("published");
   data.history = [

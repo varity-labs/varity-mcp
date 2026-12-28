@@ -105,7 +105,7 @@ function planAttempts(inventory, seen, cells) {
     requireValid([b.id, b.client, b.operator, b.grader].every(id) && version(b.version)
       && new Set([b.operator, b.grader, inventory.custodian]).size === 3);
     requireValid(b.phase === inventory.phase && b.artifact === artifact && ["model", "human"].includes(b.actor));
-    requireValid(Object.hasOwn(surfaces, b.surface) && surfaces[b.surface] === entry_point
+    requireValid(typeof b.surface === "string" && Object.hasOwn(surfaces, b.surface) && surfaces[b.surface] === entry_point
       && matches(/^P[1-7]$/)(persona) && ["brand-new", "free", "paid"].includes(tier)
       && ["first", "returning"].includes(b.visit));
     requireValid(entry_point === "mcp-hosted"
@@ -121,13 +121,9 @@ function planAttempts(inventory, seen, cells) {
       || (b.visit === "first" && plan.tasks.includes("T2")) || plan.tasks.includes("T8")) {
       requireValid(b.actor === "human");
     }
-    for (const task of plan.tasks) {
-      requireValid(tasks.includes(task));
-      const key = `${b.surface}:${persona}:${tier}:${b.visit}:${task}`;
-      requireValid(cells.has(key));
-      cells.set(key, cells.get(key) - 1);
-    }
-    plans.set(b.id, plan);
+    const cell = `${b.surface}:${persona}:${tier}:${b.visit}`;
+    requireValid(plan.tasks.every(task => tasks.includes(task) && cells.has(`${cell}:${task}`)));
+    plans.set(b.id, { ...plan, cell });
   }
   return plans;
 }
@@ -197,7 +193,18 @@ function checkRelease({ phase, intended, lastAccepted, shipping }) {
   requireValid(Object.values(intended.pins).every(pin => pin === intended.version));
 }
 
-function reconcile(observations, plans, seen, sealedAt, reasons) {
+function creditTrial(cells, { cell, tasks }) {
+  // Only an intact path in one registration can advance the core requirement.
+  const required = [...core].filter(task => cells.has(`${cell}:${task}`));
+  const complete = equal(tasks.filter(task => core.has(task)), required);
+  for (const task of tasks) {
+    if (core.has(task) && !complete) continue;
+    const key = `${cell}:${task}`;
+    cells.set(key, cells.get(key) - 1);
+  }
+}
+
+function reconcile(observations, plans, seen, sealedAt, reasons, cells) {
   const total = plans.size;
   const now = Date.now();
   let passed = 0;
@@ -208,25 +215,27 @@ function reconcile(observations, plans, seen, sealedAt, reasons) {
     const plan = plans.get(row.binding.id);
     requireValid(plan && equal(plan.binding, row.binding));
     plans.delete(row.binding.id);
-    const pending = new Set(plan.tasks);
     requireValid(list(row.steps, 21));
     const authenticShape = row.source === "real-client" && time(row.at) > time(sealedAt)
       && time(row.at) <= now && sha(row.evidence) && !seen.proof.has(row.evidence);
     let ok = authenticShape && row.status === "passed";
     if (row.failure) {
-      requireValid(pending.has(row.failure.stage));
+      requireValid(plan.tasks.includes(row.failure.stage));
       if (row.failure.recovery === "open") reasons.add("recovery");
       if (row.status === "blocked" && authenticShape && !row.steps.length) blocked++;
     }
     seen.proof.add(row.evidence);
-    for (const step of row.steps) {
-      requireValid(pending.delete(step.task));
+    for (const [index, step] of row.steps.entries()) {
+      requireValid(step.task === plan.tasks[index] && index < plan.tasks.length);
       steps++;
       if (!validStep(step)) ok = false;
     }
-    if (pending.size) reasons.add("missing_step");
-    if (ok && !pending.size) passed++;
-    else reasons.add("trial_failed");
+    const missing = row.steps.length !== plan.tasks.length;
+    if (missing) reasons.add("missing_step");
+    if (ok && !missing) {
+      creditTrial(cells, plan);
+      passed++;
+    } else reasons.add("trial_failed");
   }
   if (plans.size) reasons.add("missing_attempt");
   return { passed, steps, attempts: total - blocked, blocked, missing: plans.size };
@@ -255,8 +264,8 @@ function evaluate(phase, evidence) {
   const cells = requirements();
   exemptCells(inventory, seen, cells);
   const plans = planAttempts(inventory, seen, cells);
+  const counts = reconcile(observations, plans, seen, sealedAt, reasons, cells);
   if ([...cells.values()].some(count => count > 0)) reasons.add("coverage");
-  const counts = reconcile(observations, plans, seen, sealedAt, reasons);
   return { pass: !reasons.size, reasons: [...reasons], intentional: changes(shipping, intended),
     drift, ...counts, priorFailures };
 }
