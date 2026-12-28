@@ -96,9 +96,15 @@ async function buildLog(receipt: Receipt, limit: number, key: string) {
   const observed = log.observed_at;
   if (observed != null && (typeof observed !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?(?:Z|[+-]\d\d:\d\d)$/.test(observed)
       || !Number.isFinite(Date.parse(observed)))) return invalid();
-  const tail = log.lines.slice(-Math.min(20, limit));
-  const lines = tail.map(line => redactPublicText(stripAnsi(line), [key]));
-  const complete = log.complete === true && tail.length === log.lines.length && lines.every(line => line.length <= 512);
+  // Keep the opening marker in view even when only the last line was requested.
+  const redacted = redactPublicText(log.lines.map(stripAnsi).join("\n"), [key]);
+  // A partial capture can start inside a block. Nothing before an unmatched end is safe.
+  const safe = redacted.replace(/^[\s\S]*-----END [A-Z ]*PRIVATE KEY-----/, "[redacted-private-key]");
+  const maximum = Math.min(20, limit);
+  const output = safe.split("\n");
+  const lines = output.slice(-maximum);
+  const complete = log.complete === true && log.lines.length <= maximum && output.length <= maximum &&
+    lines.every(line => line.length <= 512);
   const data = { ...receipt, source: "build", log_lines: lines.map(line => line.slice(-512)), complete, observed_at: observed ?? null };
   return successResponse(data, complete ? "Saved build error." : "Partial saved build error.", data);
 }

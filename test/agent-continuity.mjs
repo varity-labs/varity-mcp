@@ -265,6 +265,32 @@ test("a conflicting build id must not disclose saved lines", async (t) => {
 
 for (const toolset of ["local", "remote"]) {
   const options = { toolset, credentialProvider: async () => "local-test" };
+  test(`${toolset}: redact multiline blocks before selecting the saved tail`, async (t) => {
+    const routes = { [run]: failed };
+    const calls = gateway(t, routes);
+    const open = "-----BEGIN \x1b[31mPRIVATE\x1b[0m KEY-----";
+    const close = "-----END PRIVATE KEY-----";
+    const body = "SYNTHETIC_BODY_SENTINEL";
+    const diagnostic = "\x1b[32mcompiler failed\x1b[0m";
+    for (const [metadata, lines, limit] of [
+      [saved, [open, body, close, diagnostic], 3],
+      [savedPartial, [open, body], 1],
+      [savedPartial, [body, close, diagnostic], 3],
+      [saved, [open, ...Array(25).fill(body), close, diagnostic], 100],
+    ]) {
+      routes[logs] = { ...metadata, lines, count: lines.length };
+      const result = await call("logs", { ...receipt, limit }, undefined, options);
+      for (const channel of [result.content[0].text, JSON.stringify(result.structuredContent)]) {
+        assert.ok(!channel.includes(body), "multiline body reached the client");
+      }
+      const data = success(result);
+      assert.equal(data.complete, false);
+      assert.ok(data.log_lines.length <= Math.min(limit, 20));
+      if (lines.includes(diagnostic)) assert.equal(data.log_lines.at(-1), "compiler failed");
+      assert.deepEqual(calls.splice(0), [["GET", run, "error"], ["GET", logs, "error"]]);
+    }
+  });
+
   test(`${toolset}: conflicting run aliases stop before any further read`, async (t) => {
     const routes = { [logs]: { ...saved, lines: ["compiler B"], count: 1 }, [detail]: latest };
     const calls = gateway(t, routes);
