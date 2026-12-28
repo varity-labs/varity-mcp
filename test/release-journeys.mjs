@@ -227,6 +227,41 @@ test("client identity rejects invented service fields, pin overrides and re-boun
   }
 });
 
+for (const phase of ["candidate", "client-candidate"]) {
+  test(`${phase}: shared history detects a replay of only the other scope's transcript`, () => {
+    const data = fixture(phase);
+    const other = phase === "candidate" ? prior("client-published", native) : prior();
+    data.history = other.history;
+    const [row] = data.history[1].attempts;
+    row.evidence = data.observations[0].evidence;
+    const replay = sealed(data);
+    assert.equal(replay.pass, false);
+    assert.ok(replay.reasons.includes("trial_failed"), JSON.stringify(replay));
+    row.evidence = digest("fresh");
+    assert.equal(sealed(data).pass, true);
+    for (const key of ["id", "scenario_id"]) {
+      const original = row[key];
+      row[key] = data.observations[0].binding[key];
+      assert.equal(sealed(data).pass, false, key);
+      row[key] = original;
+    }
+  });
+}
+
+test("a later other-scope acceptance neither displaces nor supplies the published predecessor", () => {
+  for (const data of [prior(), prior("client-published", native)]) {
+    const other = structuredClone(data.history[1]);
+    other.phase = other.phase === "candidate" ? "client-candidate" : "candidate";
+    other.artifact = digest(other.phase === "candidate" ? candidate : clientIdentity(candidate));
+    Object.assign(other.attempts[0], { id: "other", scenario_id: "p1a-paid-plugin-cccccccc", evidence: digest("other") });
+    data.history.push(other);
+    assert.equal(sealed(data).pass, true);
+    data.history.splice(1, 1);
+    other.artifact = digest(data.inventory.lastAccepted);
+    assert.equal(sealed(data).pass, false);
+  }
+});
+
 test("client history, trials and seals cannot cross scopes or hide prior failure", () => {
   const data = prior("client-published", native);
   const inventorySeal = digest(data.inventory);
@@ -235,7 +270,7 @@ test("client history, trials and seals cannot cross scopes or hide prior failure
     d => { d.history = []; d.inventory.lastAccepted = null; },
     d => { d.history[1].phase = "candidate"; },
     d => { d.history[1].phase = "client-published"; },
-    d => { d.history[0].phase = "published"; },
+    d => { d.history[0].phase = "unknown"; },
     d => { d.history[0].attempts[0].failure.recovery = "open"; },
     d => { d.observations[0].evidence = d.history[1].attempts[0].evidence; },
     d => { d.inventory.attempts[0].binding.phase = d.observations[0].binding.phase = "published"; },

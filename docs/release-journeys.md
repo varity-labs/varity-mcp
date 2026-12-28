@@ -58,8 +58,8 @@ node scripts/release-journeys.mjs client-published < client-published-evidence.j
   identity, Registry, integrity and accepted-candidate checks below. The latest
   accepted predecessor for `client-published` must be `client-candidate`.
 * Use the exact command phase in the sealed inventory and each registration
-  binding and observation. Retain a separate sealed history with only the two
-  client phases, including failures. Client reports include `phase`. Never
+  binding and observation. Share one sealed history across all four phases,
+  including failures. Client reports include `phase`. Never
   relabel or reuse trials between scopes. A client report cannot clear the
   five-surface gate, prove hosted behavior or verify a CLI wheel.
 
@@ -134,9 +134,12 @@ until independent proof is available.
 2. The release reviewer supplies `JOURNEY_INVENTORY_SHA256` and
    `JOURNEY_HISTORY_SHA256` in the process environment **from those independent
    records**, not by hashing the submission. Both are mandatory. The initial
-   reviewed history is `[]` (SHA256
+   reviewed history is `[]` **only once**, not once per scope (SHA256
    `4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945`).
-   No receipt or trial is stored or fetched by this command.
+   Serialize cohort reviews: append every closed cohort before sealing the
+   next inventory, even when switching scopes. Reject stale or forked seals.
+   No receipt or trial is stored or fetched by this command; it cannot detect
+   a custodian omitting records from the independently approved history.
 3. Send `{inventory, history, observed, observations}` on stdin, maximum 16 MiB,
    UTF-8 compact `JSON.stringify` output, optional surrounding whitespace.
    No extra or duplicate keys. Every object digest below is lowercase SHA256 of
@@ -197,7 +200,8 @@ independent inspection, not by copying expected fields as in this illustration.
 ## Record rules
 
 * **Identity:** `shipping` is the published baseline; `lastAccepted` is the latest
-  accepted history identity, explicitly `null` only if none. `intended` and
+  accepted history identity **in the requested scope**, explicitly `null` only
+  if none in that scope. `intended` and
   `observed` must agree exactly. Use 40 lowercase hex for source and serving
   gateway commits; 64 for tarball, locked dependency and tool catalog SHA256s.
   Versions are exact `major.minor.patch` (1–8 digits per part, no padding).
@@ -258,8 +262,9 @@ independent inspection, not by copying expected fields as in this illustration.
   `{id, scenario_id, evidence, status, failure}` summaries. `artifact` is that
   cohort's identity digest. `accepted` is a boolean from independent review,
   never true with failures. Missing-proof evidence may be null. Open recoveries
-  still block; verified prior failures stay counted. No prior success supplies
-  current coverage.
+  still block; verified prior failures stay counted. Check attempt IDs, scenario
+  IDs and transcript digests globally. Only the matching candidate/published
+  pair determines predecessor credit. No prior success supplies current coverage.
 
 The report contains only fixed labels, field names and counts. `intentional`
 compares shipping to intended; `drift` compares intended to observed. Exit 1 on

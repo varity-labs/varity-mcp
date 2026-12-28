@@ -164,11 +164,12 @@ function priorCohorts(history, inventory, seen, reasons) {
   let closed = 0;
   for (const cohort of history) {
     requireValid(fields(cohort, "phase artifact accepted closedAt attempts") && sha(cohort.artifact)
-      && phases.get(cohort.phase)?.candidate === candidate && typeof cohort.accepted === "boolean"
+      && phases.has(cohort.phase) && typeof cohort.accepted === "boolean"
       && list(cohort.attempts, 10_000) && cohort.attempts.length);
     requireValid(time(cohort.closedAt) >= closed && time(cohort.closedAt) <= time(inventory.sealedAt));
     closed = time(cohort.closedAt);
-    if (cohort.accepted) latest = cohort;
+    // Only predecessor credit is scope-specific. Replay and recovery checks span all phases.
+    if (cohort.accepted && phases.get(cohort.phase).candidate === candidate) latest = cohort;
     for (const row of cohort.attempts) {
       requireValid(fields(row, "id scenario_id evidence status failure") && failureRecord(row));
       requireValid(id(row.id) && id(row.scenario_id) && !seen.ids.has(row.id) && !seen.scenarios.has(row.scenario_id));
