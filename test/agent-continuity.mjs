@@ -265,6 +265,27 @@ test("a conflicting build id must not disclose saved lines", async (t) => {
 
 for (const toolset of ["local", "remote"]) {
   const options = { toolset, credentialProvider: async () => "local-test" };
+  for (const marker of ["opening", "closing"]) {
+    test(`${toolset}: colon SGR inside the ${marker}-only marker cannot expose the saved body`, async (t) => {
+      const body = "SYNTHETIC_BODY_SENTINEL";
+      const diagnostic = "src:12:8: compiler failed";
+      const lines = marker === "opening"
+        ? [diagnostic, "-----BEGIN PRI\x1b[38:2::255:0:0mVATE KEY-----", body]
+        : [body, "-----END PRI\x1b[38:5:196mVATE KEY-----", diagnostic];
+      const calls = gateway(t, { [run]: failed, [logs]: { ...savedPartial, lines, count: lines.length } });
+      for (const limit of [marker === "opening" ? 1 : 3, 2]) {
+        const result = await call("logs", { ...receipt, limit }, undefined, options);
+        for (const channel of [result.content[0].text, JSON.stringify(result.structuredContent)]) {
+          assert.ok(!channel.includes(body), "colored marker leaked synthetic body");
+        }
+        const data = success(result);
+        assert.equal(data.complete, false);
+        assert.ok(data.log_lines.length <= limit);
+        if (limit > 1) assert.ok(data.log_lines.includes(diagnostic));
+        assert.deepEqual(calls.splice(0), [["GET", run, "error"], ["GET", logs, "error"]]);
+      }
+    });
+  }
   test(`${toolset}: redact multiline blocks before selecting the saved tail`, async (t) => {
     const routes = { [run]: failed };
     const calls = gateway(t, routes);
