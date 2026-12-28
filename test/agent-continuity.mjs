@@ -261,3 +261,28 @@ test("a conflicting build id must not disclose saved lines", async (t) => {
   assert.doesNotMatch(JSON.stringify(result), /B_LOG/);
   refused(result, "INVALID_RUN_RESPONSE");
 });
+
+for (const toolset of ["local", "remote"]) {
+  test(`${toolset}: contradictory saved build provenance never exposes another attempt`, async (t) => {
+    const routes = { [run]: failed };
+    const calls = gateway(t, routes);
+    const read = () => call("logs", receipt, undefined, { toolset, credentialProvider: async () => "local-test" });
+    for (const provenance of [
+      { attempt: "earlier", source_run_id: B }, { attempt: "earlier" }, { source_run_id: B },
+      { sourceRunId: B }, { run_id: B }, { runId: B }, { run_id: A, runId: B }, { runId: A, run_id: B },
+      { ...receipt, id: D, runId: A, source_run_id: B },
+    ]) {
+      routes[logs] = { ...saved, ...provenance, lines: ["compiler B"], count: 1, observed_at: null };
+      const result = await read();
+      assert.deepEqual(calls.splice(0), [["GET", run, "error"], ["GET", logs, "error"]]);
+      assert.ok(!JSON.stringify(result).includes("compiler B"), "exposed another attempt's output");
+      assert.ok(!JSON.stringify(result).includes(B));
+      refused(result, "INVALID_RUN_RESPONSE");
+    }
+    routes[logs] = { ...saved, ...receipt, complete: false };
+    const partial = success(await read());
+    assert.equal(partial.complete, false);
+    assert.equal(partial.log_lines[0], "first");
+    assert.deepEqual(calls, [["GET", run, "error"], ["GET", logs, "error"]]);
+  });
+}

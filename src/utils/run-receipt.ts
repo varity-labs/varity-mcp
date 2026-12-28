@@ -78,10 +78,15 @@ async function buildLog(receipt: Receipt, limit: number, key: string) {
   } catch (err) {
     return failure(err, "logs");
   }
-  if (log?.source !== "build" || !Array.isArray(log.lines) || !log.lines.length ||
-      !log.lines.every(line => typeof line === "string" && line.length > 0) || log.count !== log.lines.length ||
-      ("id" in log && log.id !== receipt.deployment_id) || ("run_id" in log && log.run_id !== receipt.run_id) ||
+  if (log?.source !== "build") return invalid();
+  // Saved build errors never borrow another attempt's output. A matching alias
+  // cannot override a source marker or a second, conflicting identity.
+  if ("attempt" in log || "source_run_id" in log || "sourceRunId" in log ||
+      ("run_id" in log && log.run_id !== receipt.run_id) || ("runId" in log && log.runId !== receipt.run_id) ||
+      ("id" in log && log.id !== receipt.deployment_id) ||
       ("deployment_id" in log && log.deployment_id !== receipt.deployment_id)) return invalid();
+  if (!Array.isArray(log.lines) || !log.lines.length || log.count !== log.lines.length ||
+      !log.lines.every(line => typeof line === "string" && line.length > 0)) return invalid();
   const observed = log.observed_at;
   if (observed != null && (typeof observed !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?(?:Z|[+-]\d\d:\d\d)$/.test(observed)
       || !Number.isFinite(Date.parse(observed)))) return invalid();
