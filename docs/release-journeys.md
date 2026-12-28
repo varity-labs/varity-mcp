@@ -16,6 +16,51 @@ seeing an older deployed pin is not a trial of the candidate. A JSON label canno
 prove that a client was real, that the person consented or that a seal was issued
 before the run. Never give the evaluator credentials, transcripts or customer data.
 
+## Measure the release identity
+
+From the reviewed checkout use the same OS, architecture, Node and npm versions
+for every comparison (Node 22.15+ on the 22 line or Node 24 for synchronous
+module resolution hooks). Run separately for the shipping baseline, candidate
+and later published package. Each path is an **already prepared, independently
+vetted, isolated npm project root**, not the MCP package directory. The sole
+direct runtime dependency must be `@varity-labs/mcp`. This command runs code
+from the target; a worker is not a sandbox. Never point it at untrusted files.
+
+```sh
+node scripts/release-fingerprint.mjs --isolated /path/to/isolated-project
+```
+
+Only `mode: "isolated"` qualifies. Record the command's `version`, `local` and
+`remote` tool counts, `catalog` and `dependencies` with the platform, toolchain,
+reviewed source commit, pack SHA256, install provenance and registry integrity
+where applicable. Keep this record outside the repo. Independently verify the
+installed bytes, actual editor/plugin and serving gateway identities. Neither
+lock metadata nor an in-memory SDK exchange proves those facts or a user trial.
+`node scripts/release-fingerprint.mjs --source` after a build measures the
+checkout for tests only. Never substitute it for an unavailable authorized
+install or retry an installation that was refused.
+
+* `catalog` hashes `{local,remote}`, each `{instructions,tools}` from a separate
+  initialization and complete `tools/list` on the exported factory. No tool
+  runs. Sort tools by name, retain full tool objects and preserve nested arrays.
+* `dependencies` hashes the npm v3 lock's runtime `{path,version,integrity}`
+  records sorted by project-relative lock path, excluding the project, MCP and
+  dev-only packages. Require matching installed manifests, unlinked packages,
+  numeric three-part versions and SHA512 integrity. Unknown trees block.
+* Both hashes are lowercase SHA256 of compact UTF-8 `JSON.stringify` with object
+  keys recursively sorted before serialization (default JS string order), no
+  newline. This normalization applies **only** to these two fingerprints.
+
+The custodian freezes independently measured `version`, `catalog` and
+`dependencies` in `shipping` and `intended` before sealing. A separate observer
+remeasures the actual target for `observed`. Never derive expectations from
+that observation. On nonzero exit, missing evidence or drift, stop. Check the
+target export, installed versions and lock paths/integrities, then compare
+instructions, descriptions, annotations and schemas on **both** surfaces.
+Explain every difference before registering a new cohort; preserve failed
+attempts. If the producer regresses, revert the offline change and hold release
+until independent proof is available.
+
 ## Custody and encoding
 
 1. A separate custodian reviews and freezes the prior cohort summaries (including
