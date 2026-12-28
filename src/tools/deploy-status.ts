@@ -15,6 +15,7 @@ import {
 import { redactPublicText } from "../utils/redact.js";
 import { usd } from "../utils/money.js";
 import { deploymentRef, namedDeployment } from "../utils/deployment-ref.js";
+import { readReceipt } from "../utils/run-receipt.js";
 
 interface DeploymentRecord {
   /** The canonical id: the durable operation id `varity_deploy` returned, stable for the whole life. */
@@ -363,8 +364,8 @@ export function registerDeployStatusTool(server: McpServer, options: { probe: bo
         (options.probe
           ? "A separate HTTP probe records reachability without overwriting the owner's lifecycle status; authenticated, POST-only, or transiently unavailable apps may return a non-2xx probe. "
           : "") +
-        "Use this when a developer asks about their deployments, wants to check status, " +
-        "or needs to find a deployment URL. For one deployment it also says, in plain words, the current stage and time " +
+        "Pass deployment_id and run_id alone for one exact attempt, separate from current serving status, without a probe. " +
+        "For a deployment without run_id it also says the current stage and time " +
         "so far while deploying, how long it took to deploy, and, when a build failed, the last lines of the build error " +
         "(build_error.lines) so the cause can be fixed in the code.",
       inputSchema: {
@@ -390,10 +391,12 @@ export function registerDeployStatusTool(server: McpServer, options: { probe: bo
           .describe(
             "Maximum number of deployments to return (default: 10, max: 50)"
           ),
+        run_id: z.string().optional().describe("Exact run UUID. Requires the receipt's durable deployment_id UUID."),
       },
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     },
-    async ({ deployment_id: byId, deployment: byName, path, limit }) => {
+    async ({ deployment_id: byId, deployment: byName, path, limit, run_id }) => {
+      if (run_id !== undefined) return readReceipt({ deployment_id: byId, run_id, deployment: byName, path });
       const deployment_id = namedDeployment(byName, byId);
       if (typeof deployment_id === "object") return deployment_id;
       try {

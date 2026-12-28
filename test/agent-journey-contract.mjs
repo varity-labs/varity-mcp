@@ -515,15 +515,15 @@ test("J-6: deploy_template states the deployment id exactly as varity_deploy doe
   const run = "c03844ee-29dd-48f6-8891-602373984724";
   const template = await call({
     "/api/templates/uptime-kuma": [200, { template: UPTIME_KUMA }],
-    "/api/deployments/j2326-kuma": [404, { code: "deployment_not_found" }], "/api/templates/uptime-kuma/deploy": [202, { id, app_name: "j2326-kuma", run_id: run }],
-    [`/api/deployments/runs/${run}`]: [200, { public_status: "deploying" }],
+    "/api/deployments/j2326-kuma": [404, { code: "deployment_not_found" }], "/api/templates/uptime-kuma/deploy": [202, { id, deployment_id: id, app_name: "j2326-kuma", run_id: run }],
+    [`/api/deployments/runs/${run}`]: [200, { id, deployment_id: id, run_id: run, public_status: "deploying" }],
   }, "varity_deploy_template", { template: "uptime-kuma", name: "j2326-kuma" });
   const deploy = await call({
     "/api/deployments/j2326-kuma": [404, { code: "deployment_not_found", message: "Deployment not found." }],
-    "/api/deployments": [202, { id, app_name: "j2326-kuma", run_id: run }],
-    [`/api/deployments/runs/${run}`]: [200, { public_status: "deploying" }],
+    "/api/deployments": [202, { id, deployment_id: id, app_name: "j2326-kuma", run_id: run }],
+    [`/api/deployments/runs/${run}`]: [200, { id, deployment_id: id, run_id: run, public_status: "deploying" }],
   }, "varity_deploy", { image: "ghcr.io/you/app:latest", app_name: "j2326-kuma" });
-  const tracked = `(id ${id}, run ${run}, status deploying). Track its terminal outcome with varity_deploy_status using this id; status returns the same id.`;
+  const tracked = `(id ${id}, run ${run}, status deploying). Track this attempt with varity_deploy_status using deployment_id and run_id.`;
   assert.ok(deploy.out.message.includes(tracked), deploy.out.message);
   assert.ok(template.out.message.includes(tracked), template.out.message);
 });

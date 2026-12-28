@@ -317,15 +317,13 @@ conflicting, malformed or unreadable tag custody refuses publication.
 npm provenance, so the GitHub Release records the npm `dist.integrity`.
 Publish with plain `npm publish` from the clean clone at the release commit; never `--ignore-scripts` (or `ignore-scripts=true` in any npmrc or env), never a tarball, never `yarn npm publish`: each skips `prepublishOnly` and with it this gate.
 
-High-value coverage includes CLI environment normalization, stderr-only logging,
-public URL liveness classification, log completeness/freshness, lifecycle
-acceptance semantics, public-interface timeout policy, telemetry correlation and
-protected-input exclusion, real synthetic OTLP construction, shutdown flushing,
-and tool annotation discovery. Replace consent, the served-only
-`deployment_not_found` refusal and the hosted copy case are covered by
-`test/deploy-replace-consent.mjs`, `test/deploy-upload.mjs` and
-`test/agent-journey-contract.mjs`. Missing behavior should be added behind the two
-existing adapters rather than through a second implementation.
+`test/agent-continuity.mjs`: local/remote status and logs with `run_id` require
+the receipt's `deployment_id`, not registry `id`. `src/utils/run-receipt.ts`
+binds both UUIDs on the owner run GET before one deployment GET (latest run
+and fresh serving proof only) or saved build log GET. No redirects, probes,
+pricing reads or fallback. See `test/folder-redeploy-source-revision.mjs`
+for unequal IDs; `test/deploy-replace-consent.mjs`, `test/deploy-upload.mjs`
+and `test/agent-journey-contract.mjs` cover consent and acceptance.
 
 ## Change navigation
 

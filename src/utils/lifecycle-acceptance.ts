@@ -1,5 +1,7 @@
 import { servingStatus, servingLabel, type ServingStatus } from "./serving-status.js";
-import { getRun, type PublicRunAcceptance, type VarityPublicApiError } from "./public-api.js";
+import { isDeploymentId } from "./exact-deployment.js";
+import { getRun, receiptGet, type PublicRunAcceptance, type VarityPublicApiError } from "./public-api.js";
+import { matchesReceipt } from "./run-receipt.js";
 
 /**
  * The owner's view of one accepted lifecycle operation (deploy, redeploy,
@@ -14,6 +16,7 @@ import { getRun, type PublicRunAcceptance, type VarityPublicApiError } from "./p
  * or its view could not be read — never success.
  */
 export interface LifecycleAcceptance {
+  deployment_id?: string;
   run_id: string | null;
   public_status: string | null;
   outcome: unknown;
@@ -30,17 +33,22 @@ export async function lifecycleAcceptance(
 ): Promise<LifecycleAcceptance> {
   const runId = typeof accepted.run_id === "string" && accepted.run_id ? accepted.run_id : null;
   if (!runId) return { run_id: null, public_status: null, outcome: null };
-  if (timeoutMs !== undefined && timeoutMs <= 0) return { run_id: runId, public_status: null, outcome: null };
+  // Source revisions return a registry id as well. Only deployment_id names the durable target.
+  const receipt = isDeploymentId(accepted.deployment_id) && isDeploymentId(runId)
+    ? { deployment_id: accepted.deployment_id, run_id: runId } : null;
+  const unobserved = { run_id: runId, ...receipt, public_status: null, outcome: null };
+  if (timeoutMs !== undefined && timeoutMs <= 0) return unobserved;
   try {
-    const run = await getRun(runId, timeoutMs);
+    const run = receipt ? await receiptGet<Record<string, unknown>>("run", runId, timeoutMs) : await getRun(runId, timeoutMs);
+    if (receipt && !matchesReceipt(run, receipt)) return unobserved;
     return {
-      run_id: runId,
+      ...unobserved,
       public_status: typeof run.public_status === "string" ? run.public_status : null,
       outcome: run.outcome ?? null,
       serving_status: servingStatus({ status: String(run.public_status), serving_status: run.serving_status }),
     };
   } catch {
-    return { run_id: runId, public_status: null, outcome: null };
+    return unobserved;
   }
 }
 
@@ -55,7 +63,9 @@ export function acceptanceSummary(subject: string, id: unknown, acceptance: Life
   }
   const state = acceptance.public_status === "live" ? "deployed, serving: " + servingLabel(servingStatus(acceptance)) : acceptance.public_status;
   return `${subject} accepted (id ${id ?? "unassigned"}, run ${acceptance.run_id}, status ${state ?? "unobserved"}). ` +
-    "Track its terminal outcome with varity_deploy_status using this id; status returns the same id.";
+    (acceptance.deployment_id
+      ? "Track this attempt with varity_deploy_status using deployment_id and run_id. Use the same pair for varity_deploy_logs."
+      : "Check the latest state with varity_deploy_status. No exact receipt is available.");
 }
 
 /**
