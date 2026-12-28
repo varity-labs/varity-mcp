@@ -1,5 +1,5 @@
 import { isDeploymentId } from "./exact-deployment.js";
-import { currentCredential, receiptGet, VarityPublicApiError, type PublicDeployment } from "./public-api.js";
+import { currentCredential, receiptGet, VarityPublicApiError, withLookupCredential, type PublicDeployment } from "./public-api.js";
 import { stripAnsi } from "./ansi.js";
 import { redactPublicText } from "./redact.js";
 import { errorResponse, successResponse } from "./responses.js";
@@ -21,6 +21,7 @@ export function matchesReceipt(run: Row, receipt: Receipt) {
 
 function failure(err: unknown, resource: "run" | "logs" = "run") {
   if (err instanceof VarityPublicApiError) {
+    if (err.code === "CALL_ENDED") return errorResponse("CALL_ENDED", "The client ended the lookup.", retry);
     if (err.status === 401 || err.code === "NOT_AUTHENTICATED") return signIn();
     if (err.status === 403) return errorResponse("ACCESS_DENIED", "Access denied.", "Check the connected account.");
     if (resource === "logs" && err.status === 404 && err.code === "build_log_not_found") {
@@ -79,7 +80,8 @@ async function buildLog(receipt: Receipt, limit: number, key: string) {
   }
   if (log?.source !== "build" || !Array.isArray(log.lines) || !log.lines.length ||
       !log.lines.every(line => typeof line === "string" && line.length > 0) || log.count !== log.lines.length ||
-      ("run_id" in log && log.run_id !== receipt.run_id) || ("deployment_id" in log && log.deployment_id !== receipt.deployment_id)) return invalid();
+      ("id" in log && log.id !== receipt.deployment_id) || ("run_id" in log && log.run_id !== receipt.run_id) ||
+      ("deployment_id" in log && log.deployment_id !== receipt.deployment_id)) return invalid();
   const observed = log.observed_at;
   if (observed != null && (typeof observed !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?(?:Z|[+-]\d\d:\d\d)$/.test(observed)
       || !Number.isFinite(Date.parse(observed)))) return invalid();
@@ -97,14 +99,16 @@ export async function readReceipt({ deployment_id, run_id, deployment, path }: S
   }
   if (logLimit !== undefined && (!Number.isSafeInteger(logLimit) || logLimit < 1)) return errorResponse("INVALID_LIMIT", "Use a positive integer limit.");
   try {
-    const receipt = { deployment_id, run_id };
-    const run = await receiptGet<Row>("run", run_id);
-    if (!matchesReceipt(run, receipt)) return mismatch();
     const key = await currentCredential();
     if (!key) return signIn();
-    const attempt = projectAttempt(run, key);
-    if (!attempt) return invalid();
-    return logLimit === undefined ? await status(receipt, attempt) : await buildLog(receipt, logLimit, key);
+    return await withLookupCredential(key, async () => {
+      const receipt = { deployment_id, run_id };
+      const run = await receiptGet<Row>("run", run_id);
+      if (!matchesReceipt(run, receipt)) return mismatch();
+      const attempt = projectAttempt(run, key);
+      if (!attempt) return invalid();
+      return logLimit === undefined ? status(receipt, attempt) : buildLog(receipt, logLimit, key);
+    });
   } catch (err) {
     return failure(err);
   }

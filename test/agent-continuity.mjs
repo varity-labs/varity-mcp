@@ -19,11 +19,11 @@ const failed = { ...receipt, id: D, public_status: "failed", progress: { stage: 
 const latest = { deployment: { id: "0b7e4f3a-1c2d-4e5f-8a9b-0c1d2e3f4a5b", operation_deployment_id: D,
   run_id: B, status: "live", active_release_id: "PRIVATE", url: "https://PRIVATE.test" } };
 
-async function call(tool, args = receipt, owner) {
+async function call(tool, args = receipt, owner, options) {
   const [server, transport] = InMemoryTransport.createLinkedPair();
-  await createVarityServer(owner === undefined ? {} : {
+  await createVarityServer(options ?? (owner === undefined ? {} : {
     toolset: "remote", credentialProvider: async () => owner,
-  }).connect(server);
+  })).connect(server);
   const client = new Client({ name: "fresh-agent", version: "1" });
   await client.connect(transport);
   try {
@@ -215,4 +215,49 @@ test("status does not echo credential-shaped codes or the connected account's ke
     assert.ok(!JSON.stringify(result).includes(code));
     refused(result, "INVALID_RUN_RESPONSE");
   }
+});
+
+test("a rotating provider is resolved once for both reads and log redaction", async (t) => {
+  const sent = [];
+  gateway(t, {
+    [run]: ({ headers }) => { sent.push(headers.Authorization); return failed; },
+    [logs]: ({ headers }) => {
+      sent.push(headers.Authorization);
+      return { ...saved, lines: ["first", headers.Authorization.slice(7)] };
+    },
+  });
+  let resolutions = 0;
+  for (const toolset of ["local", "remote"]) {
+    const data = success(await call("logs", receipt, undefined, {
+      toolset, credentialProvider: async () => `rotating-${++resolutions}`,
+    }));
+    assert.deepEqual(data.log_lines, ["first", "[redacted]"]);
+  }
+  assert.equal(resolutions, 2);
+  assert.deepEqual(sent, ["Bearer rotating-1", "Bearer rotating-1", "Bearer rotating-2", "Bearer rotating-2"]);
+});
+
+test("second GET denied with JSON null cannot become unverified success", async (t) => {
+  gateway(t, { [run]: failed, [detail]: () => Response.json(null, { status: 401 }) });
+  refused(await call("status"), "NOT_AUTHENTICATED");
+});
+
+test("client cancellation during the second GET is not unavailable detail", async (t) => {
+  // The SDK drops cancelled responses. Observe the tool result at its call-context seam.
+  const { runInCallContext } = await import("../dist/utils/public-api.js");
+  const { readReceipt } = await import("../dist/utils/run-receipt.js");
+  const controller = new AbortController();
+  const calls = gateway(t, { [run]: failed, [detail]: () => { controller.abort(); return latest; } });
+  const result = await runInCallContext({
+    credentials: async () => "local-test", signal: controller.signal, transport: "stdio", clientInfo: () => undefined,
+  }, () => readReceipt(receipt));
+  assert.deepEqual(calls, [["GET", run, "error"], ["GET", detail, "error"]]);
+  refused(result, "CALL_ENDED");
+});
+
+test("a conflicting build id must not disclose saved lines", async (t) => {
+  gateway(t, { [run]: failed, [logs]: { ...saved, id: B, lines: ["first", "B_LOG"] } });
+  const result = await call("logs");
+  assert.doesNotMatch(JSON.stringify(result), /B_LOG/);
+  refused(result, "INVALID_RUN_RESPONSE");
 });

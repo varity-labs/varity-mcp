@@ -15,12 +15,7 @@ const PACKAGE_VERSION = (createRequire(import.meta.url)("../../package.json") as
 /** Returns the upstream public-API bearer for the current call, or null (not signed in). */
 export type CredentialProvider = () => Promise<string | null>;
 
-/**
- * What one tool call runs with (IF-SERVER-FACTORY). `createVarityServer`
- * binds it around every tool callback through `runInCallContext`, so two
- * concurrent calls from different users (hosted mount) never share a
- * credential or client identity.
- */
+/** `createVarityServer` binds each callback independently, isolating concurrent owners and clients. */
 export interface CallContext {
   credentials: CredentialProvider;
   transport: "stdio" | "streamable_http";
@@ -44,11 +39,12 @@ export function withRequestDeadline<T>(deadlineAt: () => number, work: () => T):
   return runInCallContext({ ...currentCall(), deadlineAt }, work);
 }
 
-/**
- * Outside a bound call (direct library use) the stdio deploy-key order
- * applies. `config.ts` reads the filesystem, so it is loaded only here, never
- * by a remote call: a remote server always binds its own provider.
- */
+/** Pin one lookup's credential without changing concurrent calls or later requests. */
+export function withLookupCredential<T>(key: string, work: () => T): T {
+  return runInCallContext({ ...currentCall(), credentials: async () => key }, work);
+}
+
+/** Lazy stdio fallback only: remote calls always bind a provider, never the filesystem. */
 const stdioCredentials: CredentialProvider = async () => (await import("./config.js")).getApiKey();
 
 function currentCall(): CallContext {
@@ -406,7 +402,9 @@ async function sendRequest<T>(
     if (options.exactRead) signal.throwIfAborted();
     if (options.exactRead && res.ok && res.status !== 200) throw new VarityPublicApiError("Unexpected response.", "INVALID_READ");
     if (!res.ok) {
-      const body = data as { code?: string; error?: unknown; message?: string; action?: string };
+      const body = (data ?? {}) as { code?: string; error?: unknown; message?: string; action?: string };
+      if (options.exactRead) throw new VarityPublicApiError("Receipt read failed.",
+        typeof body.code === "string" ? body.code : "VARITY_API_ERROR", res.status);
       // Some services answer `{error: "<code>"}`; a snake_case token is a code, prose is not.
       const errorCode = typeof body.error === "string" && /^[a-z][a-z0-9_]*$/.test(body.error) ? body.error : undefined;
       const code = body.code ?? errorCode ?? "VARITY_API_ERROR";
@@ -426,6 +424,7 @@ async function sendRequest<T>(
     }
     return data as T;
   } catch (err) {
+    if (options.exactRead && callSignal()?.aborted) throw new VarityPublicApiError("The client ended this call.", "CALL_ENDED");
     if (err instanceof VarityPublicApiError) throw err;
     throw new VarityPublicApiError(
       "Could not reach the Varity API.",

@@ -321,7 +321,9 @@ Publish with plain `npm publish` from the clean clone at the release commit; nev
 the receipt's `deployment_id`, not registry `id`. `src/utils/run-receipt.ts`
 binds both UUIDs on the owner run GET before one deployment GET (latest run
 and fresh serving proof only) or saved build log GET. No redirects, probes,
-pricing reads or fallback. See `test/folder-redeploy-source-revision.mjs`
+pricing reads or fallback. One call-scoped credential covers both GETs and
+redaction. Denial and client cancellation fail the lookup, not just freshness.
+See `test/folder-redeploy-source-revision.mjs`
 for unequal IDs; `test/deploy-replace-consent.mjs`, `test/deploy-upload.mjs`
 and `test/agent-journey-contract.mjs` cover consent and acceptance.
 
