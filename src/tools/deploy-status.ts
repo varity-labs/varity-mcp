@@ -413,9 +413,10 @@ export function registerDeployStatusTool(server: McpServer, options: { probe: bo
           let message = failure
             ? `Deployment ${deployment.id}: ${failure}${urlRetired(deployment) ? "" : ` Serving: ${state}.`}`
             : `Deployment ${deployment.id}: ${state}`;
-          // A run that never served may have had an amount set aside; the platform releases it
-          // (instantly once the billing release ships, else by its periodic sweep).
-          if (failure && deployment.status === "failed") message += " Any amount set aside for this attempt is released automatically.";
+          // Failed status alone proves neither serving history nor settlement.
+          if (failure && deployment.status === "failed") {
+            message += " If an attempt never served the app, Varity automatically releases eligible temporary holds. Previously served usage can still be charged.";
+          }
           if (buildError) {
             message += ` The error is shown below (the last ${buildError.lines.length} line(s) are in build_error.lines). ` +
               "Fix that in the app's code, then deploy again with varity_deploy.";

@@ -21,9 +21,9 @@ const { createVarityServer } = await import("../dist/server.js");
 const { DEPLOY_PRICE, withAgreement } = await import("./fixtures/priced-deploy.mjs");
 const { deployingProgress, plainDuration } = await import("../dist/tools/deploy-status.js");
 
-async function call(name, args, routes, calls = []) {
+async function call(name, args, routes, calls = [], options = {}) {
   const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();
-  await createVarityServer().connect(serverSide);
+  await createVarityServer(options).connect(serverSide);
   const client = new Client({ name: "copy", version: "1" });
   await client.connect(clientSide);
   const original = globalThis.fetch;
@@ -173,20 +173,35 @@ test("J-18: an unknown stage is never guessed; durations read plainly", () => {
   assert.equal(plainDuration(61_000), "1 minute 1 second");
 });
 
-test("J-18: a run that never served says set-aside amounts are released, never that nothing is charged", async () => {
-  const row = { id: "op-x", operation_deployment_id: "op-x", status: "failed", run_id: "run-x", outcome: { classification: "user_workload_failure", code: "health_check_failed" } };
-  const out = await call("varity_deploy_status", { deployment_id: "op-x" }, {
-    "/api/deployments/op-x": [200, { deployment: row }],
-    "/api/deployments/runs/run-x": [200, { public_status: "failed", outcome: row.outcome }],
+for (const toolset of ["local", "remote"]) {
+  test(`J-18 (${toolset}): failure alone cannot confirm a hold release or rule out charges`, async () => {
+    const options = toolset === "remote" ? { toolset, credentialProvider: async () => "k" } : {};
+    const outcome = { classification: "user_workload_failure", code: "health_check_failed" };
+    const row = { id: "op-x", operation_deployment_id: "op-x", status: "failed", run_id: "run-x", billing: null, outcome };
+    const calls = [];
+    const out = await call("varity_deploy_status", { deployment_id: row.id }, {
+      "/api/deployments/op-x": [200, { deployment: row }],
+      "/api/deployments/runs/run-x": [200, { public_status: "failed", outcome }],
+    }, calls, options);
+    assert.match(out.message, /If an attempt never served the app, Varity automatically releases eligible temporary holds\./);
+    assert.match(out.message, /Previously served usage can still be charged\./);
+    assert.doesNotMatch(out.message, /is released automatically|refund|nothing is being charged|not charged|no charge/i);
+    assert.equal(out.data.deployment.billing, null);
+    assert.deepEqual(calls, [
+      ["GET", "/api/deployments/op-x"],
+      ["GET", "/api/deployments/runs/run-x"],
+      ["GET", "/api/deployments/runs/run-x/logs"],
+    ]);
+
+    const live = await call("varity_deploy_status", { deployment_id: row.id }, {
+      "/api/deployments/op-x": [200, { deployment: { ...row, status: "live", url: "https://y.varity.app" } }],
+      "/api/deployments/runs/run-x": [200, { public_status: "failed", active_release_id: "previous" }],
+    }, [], options);
+    assert.equal(live.data.deployment.status, "live");
+    assert.match(live.message, /retains its previous release/);
+    assert.doesNotMatch(live.message, /hold|released automatically|refund|charged/i);
   });
-  assert.match(out.message, /Any amount set aside for this attempt is released automatically/);
-  assert.doesNotMatch(out.message, /nothing is being charged|not charged/i);
-  const live = await call("varity_deploy_status", { deployment_id: "op-y" }, {
-    "/api/deployments/op-y": [200, { deployment: { id: "op-y", status: "live", run_id: "run-y", url: "https://y.varity.app", outcome: { classification: "user_workload_failure" } } }],
-    "/api/deployments/runs/run-y": [200, { public_status: "failed" }],
-  });
-  assert.doesNotMatch(live.message, /released automatically/, "a live app's failed update keeps its running charge");
-});
+}
 
 test("J-20: each failed state leads with plain words, never raw codes or 'URL not assigned yet'", async () => {
   const states = [

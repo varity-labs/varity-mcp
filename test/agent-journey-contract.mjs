@@ -585,7 +585,7 @@ test("J-7: a deployment that itself failed says so, and the list names a failed 
     "/api/deployments/op-f": [200, { deployment: { id: "op-f", status: "failed", run_id: "run-f", outcome } }],
     "/api/deployments/runs/run-f": [200, { public_status: "failed", outcome }],
   }, "varity_deploy_status", { deployment_id: "op-f" });
-  assert.equal(failed.out.message, "Deployment op-f: The app started but did not respond, so the app is not online. Any amount set aside for this attempt is released automatically.");
+  assert.equal(failed.out.message, "Deployment op-f: The app started but did not respond, so the app is not online. If an attempt never served the app, Varity automatically releases eligible temporary holds. Previously served usage can still be charged.");
 
   const list = await call({
     "/api/deployments": [200, { deployments: [{ id: "op-f", app_name: "app-f", status: "live", url: "https://app-f.varity.app", created_at: "2026-11-17T20:00:00Z", run_id: "run-f", outcome }] }],
