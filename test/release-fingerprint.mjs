@@ -101,6 +101,92 @@ test("refuse incomplete trees, identity mismatches and invalid npm v3 metadata w
   }
 });
 
+test("matching project and lock requests cannot authorize a different installed MCP version", t => {
+  const { root, lock, project, pkg } = fixture(t);
+  function request(spec) {
+    project.dependencies[pkg.name] = spec;
+    write(join(root, "package.json"), project);
+    write(join(root, "package-lock.json"), lock);
+  }
+  assert.notEqual("2.3.31", pkg.version);
+  request("2.3.31");
+  refuse("--isolated", root);
+  lock.packages[target].resolved = "file:candidate.tgz";
+  request("file:candidate.tgz");
+  assert.equal(measure("--isolated", root).version, pkg.version);
+  request("file:other.tgz");
+  refuse("--isolated", root);
+});
+
+test("a transitive request must accept its actual resolution even when manifest and lock agree", t => {
+  const { root, lock } = fixture(t);
+  // The SDK already reached the same hoisted ajv via a compatible edge.
+  const formats = "node_modules/ajv-formats";
+  const path = join(root, formats, "package.json");
+  const manifest = read(path);
+  manifest.dependencies.ajv = lock.packages[formats].dependencies.ajv = "^7.0.0";
+  write(path, manifest);
+  write(join(root, "package-lock.json"), lock);
+  refuse("--isolated", root);
+});
+
+// Alter only the response on the wire, leaving the genuine factory and all
+// other tool definitions intact. No expected membership comes from this data.
+function catalogFixture(t) {
+  const { root, dir, lock } = fixture(t);
+  renameSync(join(dir, "dist/server.js"), join(dir, "dist/original.js"));
+  writeFileSync(join(dir, "dist/server.js"), `
+    import { createVarityServer as original } from "./original.js";
+    import { createRequire } from "node:module";
+    const change = createRequire(import.meta.url)("../change.json");
+    export function createVarityServer(options) {
+      const server = original(options);
+      if (options.toolset !== change.surface) return server;
+      const connect = server.connect.bind(server);
+      server.connect = transport => {
+        const send = transport.send.bind(transport);
+        transport.send = (message, ...args) => {
+          const result = message.result;
+          if (result?.instructions && change.kind === "instructions") result.instructions += " Changed.";
+          const tools = result?.tools;
+          if (tools) switch (change.kind) {
+            case "remove": tools.pop(); break;
+            case "rename": tools[0].name = "varity_unreviewed"; break;
+            case "duplicate": tools[0].name = tools[1].name; break;
+            case "empty": tools.length = 0; break;
+            case "cursor": result.nextCursor = ""; break;
+            case "malformed": delete tools[0].inputSchema; break;
+            case "partial": tools[0].annotations = {}; break;
+            case "order":
+              tools.reverse();
+              tools[0] = Object.fromEntries(Object.entries(tools[0]).reverse());
+              break;
+            case "schema":
+              tools.find(t => t.name === "varity_deployment_metrics").inputSchema.properties.window.enum.reverse();
+              break;
+          }
+          return send(message, ...args);
+        };
+        return connect(transport);
+      };
+      return server;
+    }`);
+  function change(kind, surface = "remote") {
+    write(join(dir, "change.json"), { kind, surface });
+    return ["--isolated", root];
+  }
+  return { root, lock, change };
+}
+
+test("reject one genuine tool removed without a cursor and same-count substitutions on either surface", t => {
+  const { change } = catalogFixture(t);
+  measure(...change("none"));
+  for (const surface of ["local", "remote"]) {
+    refuse(...change("remove", surface));
+    refuse(...change("rename", surface));
+  }
+});
+
 // R15 owns the comparison. Give it a complete synthetic passing denominator
 // so another failing gate cannot disguise an ignored fingerprint.
 const sha = value => createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -148,43 +234,14 @@ function freeze({ version, dependencies, catalog }) {
 }
 
 test("R15 accepts reordered catalogs, rejects schema-only and transitive integrity drift independently", t => {
-  const { root, dir, lock, pkg } = fixture(t);
-  // Serve protocol responses via the target SDK, not a mock of the hashing code.
-  writeFileSync(join(dir, "dist/server.js"), `
-    import { Server } from "@modelcontextprotocol/sdk/server/index.js";
-    import { ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
-    import { createRequire } from "node:module";
-    const data = createRequire(import.meta.url)("../tools.json");
-    export function createVarityServer({ toolset }) {
-      const server = new Server({ name: "varity", version: ${JSON.stringify(pkg.version)} },
-        { capabilities: { tools: {} }, instructions: data.instructions + toolset });
-      server.setRequestHandler(ListToolsRequestSchema, () => data[toolset]);
-      return server;
-    }`);
-  const tool = name => ({ name, title: name, description: "Test", annotations: {
-    readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-    inputSchema: { type: "object", properties: { value: { type: "string", enum: ["a", "b"] } } } });
-  const data = { instructions: "Review ", local: { tools: [tool("one"), tool("two")] }, remote: { tools: [tool("three")] } };
-  const observe = (value = data) => {
-    write(join(dir, "tools.json"), value);
-    return measure("--isolated", root);
-  };
-  const expected = observe();
+  const { root, lock, change } = catalogFixture(t);
+  const expected = measure(...change("none"));
   const compare = freeze(expected);
-  data.local.tools.reverse();
-  data.local.tools[0] = Object.fromEntries(Object.entries(data.local.tools[0]).reverse());
-  compare(observe());
-  const changed = structuredClone(data);
-  changed.remote.tools[0].inputSchema.properties.value.enum.reverse();
-  compare(observe(changed), "catalog");
-  assert.notEqual(observe({ ...data, instructions: "Other " }).catalog, expected.catalog);
+  compare(measure(...change("order", "local")));
+  compare(measure(...change("schema")), "catalog");
+  assert.notEqual(measure(...change("instructions")).catalog, expected.catalog);
   lock.packages["node_modules/ajv"].integrity = integrity(9);
   write(join(root, "package-lock.json"), lock);
-  compare(observe(), "dependencies");
-  for (const remote of [{ tools: [] }, { tools: [tool("same"), tool("same")] },
-    { ...data.remote, nextCursor: "" }, { tools: [{ name: "broken" }] },
-    { tools: [{ ...tool("partial"), annotations: {} }] }]) {
-    write(join(dir, "tools.json"), { ...data, remote });
-    refuse("--isolated", root);
-  }
+  compare(measure(...change("none")), "dependencies");
+  for (const kind of ["empty", "duplicate", "cursor", "malformed", "partial"]) refuse(...change(kind));
 });

@@ -20,7 +20,9 @@ before the run. Never give the evaluator credentials, transcripts or customer da
 
 From the reviewed checkout use the same OS, architecture, Node and npm versions
 for every comparison (Node 22.15+ on the 22 line or Node 24 for synchronous
-module resolution hooks). Run separately for the shipping baseline, candidate
+module resolution hooks). Use a standard Node distribution with its bundled
+npm `semver` and `npm-package-arg` libraries; absence blocks measurement.
+Run separately for the shipping baseline, candidate
 and later published package. Each path is an **already prepared, independently
 vetted, isolated npm project root**, not the MCP package directory. The sole
 direct runtime dependency must be `@varity-labs/mcp`. This command runs code
@@ -42,11 +44,17 @@ install or retry an installation that was refused.
 
 * `catalog` hashes `{local,remote}`, each `{instructions,tools}` from a separate
   initialization and complete `tools/list` on the exported factory. No tool
-  runs. Sort tools by name, retain full tool objects and preserve nested arrays.
+  runs. Names must exactly match the reviewed local and remote sets in the
+  producer, independently checked against [the factory contract](../test/remote-toolset.mjs).
+  Review intentional membership changes before measuring, never from the
+  observation itself. Sort tools by name, retain full tool objects and preserve nested arrays.
 * `dependencies` hashes the npm v3 lock's runtime `{path,version,integrity}`
   records sorted by project-relative lock path, excluding the project, MCP and
   dev-only packages. Require matching installed manifests, unlinked packages,
-  numeric three-part versions and SHA512 integrity. Unknown trees block.
+  numeric three-part versions and SHA512 integrity. Every resolved runtime
+  edge must satisfy its npm version or range, including shared transitive
+  dependencies. A local candidate tarball request must match the locked file
+  resolution; verify its bytes separately. Unknown trees block.
 * Both hashes are lowercase SHA256 of compact UTF-8 `JSON.stringify` with object
   keys recursively sorted before serialization (default JS string order), no
   newline. This normalization applies **only** to these two fingerprints.

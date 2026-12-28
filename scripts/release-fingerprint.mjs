@@ -1,12 +1,25 @@
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import module, { createRequire, isBuiltin } from "node:module";
-import { join, relative, resolve, sep } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isDeepStrictEqual as equal } from "node:util";
 import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads";
 
 const mcp = "@varity-labs/mcp";
+// Reviewed membership from ARCHITECTURE.md and test/remote-toolset.mjs.
+// Never derive this gate from the factory being measured.
+const shared = [
+  "balance", "cost_calculator", "delete_deployment", "deploy", "deploy_logs", "deploy_status",
+  "deploy_template", "deployment_metrics", "list_templates", "redeploy", "search_docs", "template_info",
+];
+const membership = {
+  local: [...shared, "agent_info", "build", "create_repo", "deploy_agent", "dev_server", "doctor",
+    "domain_add", "domain_remove", "domain_verify", "install_deps", "list_agents", "login", "logout",
+    "machines_create", "machines_delete", "machines_list", "migrate", "open_browser", "set_env"],
+  remote: [...shared, "show_deployment"],
+};
+
 function read(path) {
   check(realpathSync(path) === path && lstatSync(path).isFile());
   return JSON.parse(readFileSync(path, "utf8"));
@@ -36,14 +49,16 @@ async function surface(require, factory, version, toolset) {
     const instructions = client.getInstructions();
     check(info.name === "varity" && info.version === version && instructions?.trim());
     const { tools, nextCursor } = await client.listTools(undefined, { timeout: 5000 });
-    check(nextCursor === undefined && tools.length && new Set(tools.map(t => t.name)).size === tools.length);
+    check(nextCursor === undefined);
+    tools.sort((a, b) => compare(a.name, b.name));
+    check(equal(tools.map(t => t.name), membership[toolset].map(name => `varity_${name}`).sort()));
     for (const t of tools) {
       check(/^[\w.-]{1,128}$/.test(t.name) && t.title?.trim() && t.description?.trim()
         && ["readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"]
           .every(hint => typeof t.annotations?.[hint] === "boolean")
         && t.inputSchema.type === "object");
     }
-    return { instructions, tools: tools.sort((a, b) => compare(a.name, b.name)) };
+    return { instructions, tools };
   } finally {
     try { await client.close(); } finally { await server.close(); }
   }
@@ -51,6 +66,29 @@ async function surface(require, factory, version, toolset) {
 
 const packageName = /^(?:@[\w-][\w.-]*\/)?[\w-][\w.-]*$/;
 const exactVersion = /^(?:0|[1-9]\d{0,7})(?:\.(?:0|[1-9]\d{0,7})){2}$/;
+
+// Use only the reviewing Node installation's bundled npm libraries, before
+// loading the target. No npm subprocess, config, registry or writable cache.
+function requestValidator(root) {
+  const bin = dirname(process.execPath);
+  const npm = join(bin, process.platform === "win32" ? "." : "../lib", "node_modules/npm/node_modules");
+  const require = createRequire(import.meta.url);
+  const semver = require(join(npm, "semver"));
+  const npa = require(join(npm, "npm-package-arg"));
+  return (name, spec, entry, candidatePack) => {
+    const request = npa.resolve(name, spec, root);
+    if (request.type === "file") {
+      // The isolated candidate can be a vetted local pack, not a version
+      // range. Its bytes and package version still need independent custody.
+      check(candidatePack && typeof entry.resolved === "string" && entry.resolved.startsWith("file:")
+        && npa.resolve(name, entry.resolved, root).fetchSpec === request.fetchSpec);
+    } else {
+      check((request.type === "version" || request.type === "range")
+        && semver.satisfies(entry.version, request.fetchSpec));
+    }
+  };
+}
+
 function validateEntry(path, entry) {
   check(object(entry) && !Object.hasOwn(entry, "link")
     && (entry.dev === undefined || typeof entry.dev === "boolean"));
@@ -68,6 +106,7 @@ function runtimeTree(root, isolated) {
   const { lockfileVersion, packages } = read(join(root, "package-lock.json"));
   check(lockfileVersion === 3 && object(packages) && object(packages[""]));
   const target = isolated ? `node_modules/${mcp}` : "";
+  const validateRequest = requestValidator(root);
   const records = [];
   for (const path of Object.keys(packages).sort()) {
     const entry = packages[path];
@@ -95,6 +134,9 @@ function runtimeTree(root, isolated) {
         while (true) {
           const child = `${parent ? `${parent}/` : ""}node_modules/${name}`;
           if (packages[child] || lstatSync(join(root, child), { throwIfNoEntry: false })) {
+            // Check every incoming edge, even if a different parent already
+            // visited this hoisted package with a compatible range.
+            validateRequest(name, spec, packages[child], isolated && !path && child === target);
             visit(child);
             break;
           }
