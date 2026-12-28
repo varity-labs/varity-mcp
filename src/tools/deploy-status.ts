@@ -3,14 +3,8 @@ import { z } from "zod";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { successResponse, errorResponse } from "../utils/responses.js";
 import {
-  billingDeclineCopy,
-  getDeployment,
-  getRun,
-  currentCredential,
-  getRunBuildLog,
-  listDeployments,
-  VarityPublicApiError,
-  type PublicDeployment,
+  billingDeclineCopy, currentCredential, getDeployment, getRun, getRunBuildLog,
+  listDeployments, VarityPublicApiError, type PublicDeployment,
 } from "../utils/public-api.js";
 import { redactPublicText } from "../utils/redact.js";
 import { usd } from "../utils/money.js";
@@ -308,13 +302,17 @@ async function readDeployments(): Promise<DeploymentRecord[]> {
   );
 }
 
+function allowsMachineRetry(value: unknown): boolean {
+  if (!value || typeof value !== "object") return false;
+  const outcome = value as Record<string, unknown>;
+  return outcome.classification === "infrastructure_failure" && outcome.stage === "allocation" &&
+    outcome.code === "provider_unreachable" && outcome.diagnostic_code === "machine_access_authoritatively_absent" &&
+    outcome.action_code === "retry" && outcome.retryable !== false;
+}
+
 /**
- * The latest run's terminal outcome when it did not succeed: `run_status:
- * "failed"` or a sealed classification other than `succeeded` (from the row,
- * else the run view), in plain words (J-20). The served codes stay in
- * `data.outcome`, never in the message. A live deployment keeps its status
- * while a later run (e.g. a refused restart) failed, so the summary says the
- * failure first, never only "live".
+ * Explain the failed run even when the previous release is live (J-20).
+ * Prefer the row's sealed outcome, keeping raw codes in data.outcome only.
  */
 export function latestRunFailure(deployment: DeploymentRecord, runOutcome: unknown = null): string | null {
   const served = deployment.outcome ?? runOutcome;
@@ -323,11 +321,10 @@ export function latestRunFailure(deployment: DeploymentRecord, runOutcome: unkno
   if (deployment.run_status !== "failed" && (classification === null || classification === "succeeded")) {
     return null;
   }
-  const onVarity = classification === "infrastructure_failure" || outcome.retryable === true;
   const billing = outcome.code === "billing_declined" ? billingDeclineCopy(outcome.diagnostic_code) : null;
   const why = billing ? billing.why :
     classification === "cancelled" ? "The latest deploy was cancelled"
-      : onVarity ? "Varity had a problem starting this app"
+      : classification === "infrastructure_failure" ? "Varity had a problem starting this app"
         : outcome.stage === "build" ? "The build failed"
           : classification === "user_workload_failure" ? "The app started but did not respond"
             : classification === "expected_rejection" ? "Varity could not accept this deploy as it is set up"
@@ -335,7 +332,19 @@ export function latestRunFailure(deployment: DeploymentRecord, runOutcome: unkno
   const result = deployment.status === "failed"
     ? "so the app is not online."
     : deployment.status === "live" ? "so the app retains its previous release." : "so this run did not deploy.";
-  return `${why}, ${result}${onVarity ? " This was on Varity's side, so trying again is fine." : ""}${billing ? ` ${billing.action}` : ""}`;
+  const summary = `${why}, ${result}`;
+  if (billing) return `${summary} ${billing.action}`;
+  if (outcome.action_code === "contact_support") {
+    if (classification === "platform_failure" && outcome.stage === "allocation" &&
+        outcome.code === "platform_error" && outcome.diagnostic_code === "size_unavailable") {
+      return `${summary} Another attempt with the same size will not help. Contact Varity support, or you can choose a larger size.`;
+    }
+    return `${summary} Contact Varity support.`;
+  }
+  if (deployment.status === "failed" && allowsMachineRetry(outcome) && (runOutcome == null || allowsMachineRetry(runOutcome))) {
+    return `${summary} If you still want this machine, you can try again.`;
+  }
+  return summary;
 }
 
 function apiFailure(err: unknown, action: string) {
@@ -418,8 +427,12 @@ export function registerDeployStatusTool(server: McpServer, options: { probe: bo
             message += " If an attempt never served the app, Varity automatically releases eligible temporary holds. Previously served usage can still be charged.";
           }
           if (buildError) {
-            message += ` The error is shown below (the last ${buildError.lines.length} line(s) are in build_error.lines). ` +
-              "Fix that in the app's code, then deploy again with varity_deploy.";
+            message += ` The error is shown below (the last ${buildError.lines.length} line(s) are in build_error.lines).`;
+            const outcome = (deployment.outcome ?? run.outcome) as Record<string, unknown> | null;
+            if (outcome?.classification === "user_workload_failure" && outcome.stage === "build" &&
+                outcome.code === "build_failed" && (outcome.action_code == null || outcome.action_code === "check_logs")) {
+              message += " Fix that in the app's code, then deploy again with varity_deploy.";
+            }
           } else if (!failure && (run.status === "deploying" || deployment.status === "deploying")) {
             const progress = deployingProgress(run);
             if (progress) message += `. ${progress}`;

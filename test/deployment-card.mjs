@@ -267,6 +267,43 @@ test("varity_show_deployment states the run view's failure reason like varity_de
   }
 });
 
+test("card and summary follow the sealed allocation action, not fault attribution", async () => {
+  const client = await connect();
+  const original = globalThis.fetch;
+  const machine = {
+    classification: "infrastructure_failure", stage: "allocation", code: "provider_unreachable",
+    diagnostic_code: "machine_access_authoritatively_absent", action_code: "retry",
+  };
+  try {
+    for (const [outcome, advice] of [
+      [{ ...machine, action_code: "contact_support" }, /Contact Varity support/],
+      [{ classification: "platform_failure", stage: "allocation", code: "platform_error",
+        diagnostic_code: "size_unavailable", action_code: "contact_support" }, /Contact Varity support.*larger size/],
+      [{ ...machine, action_code: null }, /Varity had a problem/],
+      [machine, /If you still want this machine, you can try again/],
+    ]) {
+      const calls = [];
+      globalThis.fetch = async (url, init) => {
+        const path = new URL(url).pathname;
+        calls.push([init.method, path]);
+        return { ok: true, status: 200, json: async () => path.includes("/runs/")
+          ? { public_status: "failed", outcome, error_message: "private details" }
+          : { deployment: { id: "shop", status: "failed", run_id: "r1" } } };
+      };
+      const result = await client.callTool({ name: "varity_show_deployment", arguments: { deployment_id: "shop" } });
+      assert.deepEqual(calls, [["GET", "/api/deployments/shop"], ["GET", "/api/deployments/runs/r1"]]);
+      const { failure } = result.structuredContent;
+      assert.ok(JSON.parse(result.content[0].text).message.includes(failure));
+      assert.doesNotMatch(failure, /private details|provider|reference ID|[a-z]+_[a-z]+/i);
+      if (outcome !== machine) assert.doesNotMatch(failure, /try again|trying again|retry/i);
+      assert.match(failure, advice);
+    }
+  } finally {
+    globalThis.fetch = original;
+    await client.close();
+  }
+});
+
 test("card expires serving proof and ignores a refresh overtaken by deletion", async () => {
   let now = Date.now(), expire;
   const frame = await initialized(undefined, {

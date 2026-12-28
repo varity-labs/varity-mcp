@@ -203,10 +203,100 @@ for (const toolset of ["local", "remote"]) {
   });
 }
 
+const capacity = {
+  classification: "platform_failure", stage: "allocation", code: "platform_error",
+  action_code: "contact_support", diagnostic_code: "no_reliable_provider_bid",
+};
+const machine = {
+  classification: "infrastructure_failure", stage: "allocation", code: "provider_unreachable",
+  action_code: "retry", diagnostic_code: "machine_access_authoritatively_absent",
+};
+const retryAdvice = /try again|trying again|retry|deploy again/i;
+
+for (const toolset of ["local", "remote"]) {
+  const options = toolset === "remote" ? { toolset, credentialProvider: async () => "copy-key" } : {};
+  async function summary(args, outcome, run = {}, logs = []) {
+    const row = { id: "op-x", app_name: "shop", status: "failed", run_id: "run-x", outcome };
+    const calls = [];
+    const path = `/api/deployments/${args.deployment_id ?? args.deployment}`;
+    const runPath = "/api/deployments/runs/run-x";
+    const list = !args.deployment_id && !args.deployment;
+    const out = await call("varity_deploy_status", args, {
+      "/api/deployments": [200, { deployments: [row] }],
+      [path]: [200, { deployment: { ...row, status: run.active_release_id ? "deploying" : "failed" } }],
+      [runPath]: [200, { public_status: "failed", outcome, error_message: "private details", ...run }],
+      [`${runPath}/logs`]: [200, { lines: logs }],
+    }, calls, options);
+    assert.deepEqual(calls, list ? [["GET", "/api/deployments"]] :
+      [["GET", path], ["GET", runPath], ["GET", `${runPath}/logs`]]);
+    assert.deepEqual(list ? out.data.deployments[0].outcome : out.data.outcome, outcome);
+    assert.doesNotMatch(out.message, /private details|provider|reference ID/i);
+    if (!logs.length) assert.doesNotMatch(out.message, /[a-z]+_[a-z]+/i);
+    return out;
+  }
+
+  for (const [view, args, outcome] of [
+    ["name", { deployment: "shop" }, { ...capacity, diagnostic_code: "size_unavailable" }],
+    ["ID", { deployment_id: "op-x" }, { ...machine, action_code: "contact_support", retryable: true }],
+    ["latest list", {}, capacity],
+  ]) {
+    test(`${toolset} ${view}: support action does not authorize another attempt`, async () => {
+      const { message } = await summary(args, outcome);
+      assert.doesNotMatch(message, retryAdvice);
+      assert.match(message, /Contact Varity support/);
+      if (view === "name") assert.match(message, /same size will not help.*can choose a larger size/i);
+    });
+  }
+
+  test(`${toolset}: only matching machine allocation guidance suggests a retry`, async () => {
+    const args = { deployment_id: "op-x" };
+    const { action_code, ...withoutAction } = machine;
+    assert.doesNotMatch((await summary(args, withoutAction)).message, retryAdvice);
+    for (const change of [
+      { action_code: "unknown" }, { retryable: false },
+      { classification: "cancelled" }, { code: "operation_cancelled" },
+      { stage: "health" }, { diagnostic_code: "size_unavailable" },
+      { ...capacity, action_code: "retry" },
+    ]) {
+      assert.doesNotMatch((await summary(args, { ...machine, ...change })).message, retryAdvice);
+    }
+    const conflict = await summary(args, machine, { outcome: { ...machine, action_code: "contact_support" } });
+    assert.doesNotMatch(conflict.message, retryAdvice);
+    const { message } = await summary(args, machine);
+    assert.match(message, /If you still want this machine, you can try again/);
+    assert.doesNotMatch(message, /will retry|no charge|free|approved/i);
+  });
+
+  test(`${toolset}: restoration, billing and saved build errors retain their own guidance`, async () => {
+    const args = { deployment_id: "op-x" };
+    const retained = await summary(args, {
+      classification: "platform_failure", stage: "health", code: "health_check_failed",
+      diagnostic_code: "container_unhealthy", action_code: "retry",
+    }, { active_release_id: "previous", previous_version_confirmed: false });
+    assert.match(retained.message, /retains its previous release/);
+    assert.doesNotMatch(retained.message, retryAdvice);
+    const refused = await summary(args, capacity, {}, ["saved diagnostic"]);
+    assert.deepEqual(refused.data.build_error.lines, ["saved diagnostic"]);
+    assert.match(refused.message, /Contact Varity support/);
+    assert.doesNotMatch(refused.message, retryAdvice);
+    const billing = await summary(args, {
+      classification: "expected_rejection", stage: "admission", code: "billing_declined",
+      diagnostic_code: "prepaid_balance_frozen", action_code: "contact_support",
+    });
+    assert.match(billing.message, /frozen/);
+    assert.doesNotMatch(billing.message, retryAdvice);
+    const build = await summary(args, {
+      classification: "user_workload_failure", stage: "build", code: "build_failed", action_code: "check_logs",
+    }, {}, ["compile error"]);
+    assert.deepEqual(build.data.build_error.lines, ["compile error"]);
+    assert.match(build.message, /The build failed.*Fix that in the app's code/);
+  });
+}
+
 test("J-20: each failed state leads with plain words, never raw codes or 'URL not assigned yet'", async () => {
   const states = [
     [{ classification: "user_workload_failure", stage: "build", code: "build_failed", action_code: "check_logs" }, "The build failed, so the app is not online."],
-    [{ classification: "infrastructure_failure", code: "provider_unavailable", retryable: true }, "Varity had a problem starting this app, so the app is not online. This was on Varity's side, so trying again is fine."],
+    [{ classification: "infrastructure_failure", code: "provider_unavailable", retryable: true }, "Varity had a problem starting this app, so the app is not online."],
     [{ classification: "expected_rejection", code: "configuration_rejected", action_code: "check_configuration" }, "Varity could not accept this deploy as it is set up, so the app is not online."],
     [{ classification: "cancelled", code: "deployment_cancelled" }, "The latest deploy was cancelled, so the app is not online."],
   ];
@@ -217,6 +307,7 @@ test("J-20: each failed state leads with plain words, never raw codes or 'URL no
       "/api/deployments/runs/run-z": [200, { public_status: "failed", outcome }],
     });
     assert.ok(out.message.startsWith(`Deployment op-z: ${plain}`), out.message);
+    assert.doesNotMatch(out.message, retryAdvice);
       const record = out.data.deployment ?? out.data.deployments[0];
       assert.equal(record.url, undefined);
       assert.ok(!record.http_probe || record.http_probe.outcome === "not_applicable");
