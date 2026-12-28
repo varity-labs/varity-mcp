@@ -61,9 +61,9 @@ const localClients = new Set(["cursor", "vscode", "vscode-insiders", "windsurf",
 const core = new Set(["T1", "T2", "T3", "T4", "T10"]);
 const tasks = Array.from({ length: 21 }, (_, i) => i <= 10 ? `T${i}` : `E${i - 10}`);
 
-function requirements() {
+function requirements(requiredSurfaces) {
   const cells = new Map();
-  for (const surface of Object.keys(surfaces)) {
+  for (const surface of requiredSurfaces) {
     for (let p = 1; p <= 7; p++) {
       for (const tier of ["brand-new", "free", "paid"]) {
         for (const visit of ["first", "returning"]) {
@@ -263,9 +263,13 @@ function evaluate(phase, evidence) {
   checkRelease(inventory);
   const seen = { ids: new Set(), scenarios: new Set(), proof: new Set() };
   const priorFailures = priorCohorts(history, inventory, seen, reasons);
-  const cells = requirements();
+  const requiredSurfaces = phase === "candidate" ? ["bare", "standalone"] : Object.keys(surfaces);
+  const cells = requirements(requiredSurfaces);
   exemptCells(inventory, seen, cells);
   const plans = planAttempts(inventory, seen, cells);
+  // Cell exceptions cannot remove a phase's obligation to exercise a consumer.
+  const plannedSurfaces = new Set(attempts.map(({ binding }) => binding.surface));
+  if (requiredSurfaces.some(surface => !plannedSurfaces.has(surface))) reasons.add("coverage");
   const counts = reconcile(observations, plans, seen, sealedAt, reasons, cells);
   if ([...cells.values()].some(count => count > 0)) reasons.add("coverage");
   return { pass: !reasons.size, reasons: [...reasons], intentional: changes(shipping, intended),

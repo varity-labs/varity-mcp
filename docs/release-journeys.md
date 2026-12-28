@@ -16,6 +16,26 @@ seeing an older deployed pin is not a trial of the candidate. A JSON label canno
 prove that a client was real, that the person consented or that a seal was issued
 before the run. Never give the evaluator credentials, transcripts or customer data.
 
+## Which clients count
+
+The CLI phase fixes the required surfaces. Pins, bindings and exceptions cannot
+change them. Counts below assume no exceptions and no extra attempts.
+
+* **Candidate:** `bare` and `standalone` only (252 trials, 2,604 steps).
+  An authorized operator must verify the executable, pack, installed tree,
+  client and skill revision before registration. Run a bare client, then invoke
+  the standalone skill separately with the verified candidate as its only
+  connected server. Test the shipping full plugin and hosted clients separately:
+  they load their own pins. Do not override them, substitute a shadow gateway,
+  or submit their trials or exceptions as candidate evidence.
+* **Published:** repeat both and add `full`, `claude` and `chatgpt` (630 trials,
+  6,510 steps). Verify the native plugin launcher, aligned gateway on both
+  replicas and independent Claude and ChatGPT grants. Do not promote until
+  this fresh cohort passes.
+
+On each surface verify the conversation, return visit and cleanup. Missing
+operator authority or unverified identity blocks release.
+
 ## Measure the release identity
 
 From the reviewed checkout use the same OS, architecture, Node and npm versions
@@ -93,7 +113,7 @@ until independent proof is available.
 ## Example input
 
 This JavaScript constructs one illustrative input using synthetic values. It **must
-fail** (one task, expired window, no external seals). See
+fail** (hosted draw in candidate phase, one task, expired window, no external seals). See
 [`test/release-journeys.mjs`](../test/release-journeys.mjs) for full offline
 fixtures. Only the four projected registration fields come from the Ops draw;
 do not include actor or grader text.
@@ -174,7 +194,7 @@ independent inspection, not by copying expected fields as in this illustration.
   `{cell:"bare:P1:brand-new:first:E10", reason:"device-incompatible",
   reviewer:"examiner", evidence:<unique SHA256>}` in the sealed inventory.
   Other reasons: `unsupported-client`, `tier-ineligible`. Reviewer cannot be
-  custodian, operator or grader. No wildcards, overlap, all-exempt matrix or
+  custodian, operator or grader. No wildcards, overlap, all-exempt surface or
   exemptions for missing access or missing evidence.
 * **Observations:** exactly one per attempt (maximum 10,000), identical binding,
   `sealedAt < at <= now < expiresAt`. One step per planned task in the sealed

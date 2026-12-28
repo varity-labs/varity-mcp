@@ -203,7 +203,7 @@ function freeze({ version, dependencies, catalog }) {
   const observations = [];
   const core = ["T1", "T2", "T3", "T4", "T10"];
   const all = [...core, "T0", "T5", "T6", "T7", "T8", "T9", ...Array.from({ length: 10 }, (_, i) => `E${i + 1}`)];
-  const surfaces = { bare: "mcp-stdio", full: "plugin", standalone: "plugin", claude: "mcp-hosted", chatgpt: "mcp-hosted" };
+  const surfaces = { bare: "mcp-stdio", standalone: "plugin" };
   for (const [surface, entry_point] of Object.entries(surfaces)) for (let p = 1; p <= 7; p++)
     for (const tier of ["brand-new", "free", "paid"]) for (const visit of ["first", "returning"])
       for (const tasks of [all, core, core]) {
@@ -212,7 +212,7 @@ function freeze({ version, dependencies, catalog }) {
         const registration = { schema: "journey-pre-registration/3", scenario_id, drawn_at: sealedAt,
           tuple: { persona: `P${p}`, tier, entry_point } };
         const binding = { id: `run-${n}`, scenario_id, surface, visit, phase, artifact: sha(intended),
-          client: entry_point === "mcp-hosted" ? `${surface}-web` : "cursor", version: "1.0.0",
+          client: "cursor", version: "1.0.0",
           operator: "walker", grader: "reviewer", actor: "human", humanOnly: false };
         inventory.attempts.push({ registration, binding, tasks });
         observations.push({ binding, at: new Date().toISOString(), source: "real-client", evidence: sha(n),

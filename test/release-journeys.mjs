@@ -44,14 +44,17 @@ const candidate = { ...shipping, version: "0.2.0", commit: "c".repeat(40), tarba
 const published = { ...candidate, pins: { plugin: "0.2.0", gateway: "0.2.0", portal: "0.2.0" },
   registry: { ...shipping.registry, version: "0.2.0", integrity: `sha512-${Buffer.alloc(64, 2).toString("base64")}` } };
 
-function fixture(phase = "candidate") {
+const local = { bare: "mcp-stdio", standalone: "plugin" };
+const pinned = { full: "plugin", claude: "mcp-hosted", chatgpt: "mcp-hosted" };
+const all = { ...local, ...pinned };
+
+function fixture(phase = "candidate", surfaces = phase === "candidate" ? local : all) {
   const intended = phase === "candidate" ? candidate : published;
   const inventory = { phase, shipping, lastAccepted: phase === "candidate" ? null : candidate,
     intended, sealedAt, expiresAt, custodian: "keeper", attempts: [], exceptions: [] };
   const observations = [];
-  for (const [surface, entry_point] of Object.entries({
-    bare: "mcp-stdio", full: "plugin", standalone: "plugin", claude: "mcp-hosted", chatgpt: "mcp-hosted",
-  })) for (let p = 1; p <= 7; p++) for (const tier of ["brand-new", "free", "paid"])
+  for (const [surface, entry_point] of Object.entries(surfaces))
+    for (let p = 1; p <= 7; p++) for (const tier of ["brand-new", "free", "paid"])
     for (const visit of ["first", "returning"]) for (let trial = 0; trial < 3; trial++) {
       const n = observations.length;
       const registration = surface === "claude" && p === 7 && tier === "free" && !trial && visit === "first"
@@ -73,12 +76,24 @@ function fixture(phase = "candidate") {
   return JSON.parse(JSON.stringify({ inventory, observed: intended, observations, history: [] }));
 }
 
-test("candidate: 630 independent real-client shaped trials including the Ops projection", () => {
+test("candidate cannot credit pinned consumers even with matching artifact bindings", () => {
+  const data = fixture("candidate", all);
+  assert.equal(run("candidate", data, digest(data.inventory)).pass, false);
+  for (const [surface, entry] of Object.entries(pinned)) {
+    const extra = fixture("candidate", { ...local, [surface]: entry });
+    assert.equal(run("candidate", extra, digest(extra.inventory)).pass, false, surface);
+    const exempt = fixture();
+    exempt.inventory.exceptions.push({ cell: `${surface}:P1:free:first:T1`, reason: "unsupported-client",
+      reviewer: "examiner", evidence: digest("review") });
+    assert.equal(run("candidate", exempt, digest(exempt.inventory)).pass, false, surface);
+  }
+});
+
+test("candidate: bare and standalone only, with older shipping pins", () => {
   const data = fixture();
   const report = run("candidate", data, digest(data.inventory));
   assert.equal(report.pass, true);
-  assert.equal(report.passed, 630);
-  assert.equal(report.steps, 6510);
+  assert.deepEqual([report.passed, report.attempts, report.steps], [252, 252, 2604]);
   assert.ok(report.intentional.includes("version"));
   assert.deepEqual(report.drift, []);
 });
@@ -93,7 +108,7 @@ test("E1–E10 require explicit zero incremental charge, even after verified rec
     error.costMicros = task === "E4" ? 1_000_000 : 1;
     const result = run("candidate", data, seal);
     assert.equal(result.pass, false, task);
-    assert.deepEqual([result.passed, result.attempts], [629, 630]);
+    assert.deepEqual([result.passed, result.attempts], [251, 252]);
     assert.ok(result.reasons.includes("trial_failed"));
     error.costMicros = original;
   }
@@ -161,6 +176,8 @@ test("published: bind accepted candidate, registry, exact bytes and all three pi
   const inventorySeal = digest(data.inventory);
   const report = run("published", data, inventorySeal, historySeal);
   assert.equal(report.pass, true);
+  assert.deepEqual([report.passed, report.attempts, report.steps], [630, 630, 6510]);
+  assert.ok(data.inventory.attempts.some(plan => plan.registration.scenario_id === projection.scenario_id));
   assert.equal(report.priorFailures, 1);
   for (const mutate of [
     d => d.history.shift(),
@@ -190,6 +207,7 @@ test("three of seven, two blocked separately; omitting four failures from either
   const data = fixture();
   const plans = data.inventory.attempts;
   const rows = data.observations;
+  const baseline = plans.length;
   for (const [i, status] of ["failed", "rescued", "abandoned", "missing-proof", "blocked", "blocked"].entries()) {
     const plan = structuredClone(plans[1]);
     plan.binding.id = `additional-${i}`;
@@ -205,23 +223,43 @@ test("three of seven, two blocked separately; omitting four failures from either
     rows.push(row);
   }
   const cell = structuredClone(data);
-  cell.inventory.attempts.splice(3, 627);
-  cell.observations.splice(3, 627);
+  cell.inventory.attempts.splice(3, baseline - 3);
+  cell.observations.splice(3, baseline - 3);
   const result = run("candidate", cell, digest(cell.inventory));
   assert.equal(result.pass, false);
   assert.deepEqual([result.passed, result.attempts, result.blocked], [3, 7, 2]);
   assert.ok(result.reasons.includes("trial_failed"));
-  plans.splice(634);
-  rows.splice(634);
+  plans.splice(baseline + 4);
+  rows.splice(baseline + 4);
   const seal = digest(data.inventory);
   assert.equal(run("candidate", data, seal).pass, false);
-  rows.splice(630);
+  rows.splice(baseline);
   const omitted = run("candidate", data, seal);
-  assert.equal(omitted.attempts, 634);
+  assert.equal(omitted.attempts, baseline + 4);
   assert.deepEqual(omitted.reasons, ["missing_attempt"]);
-  plans.splice(630);
+  plans.splice(baseline);
   assert.deepEqual(run("candidate", data, seal).reasons, ["inventory_seal"]);
 });
+
+for (const phase of ["candidate", "published"]) {
+  test(`${phase}: no required surface can disappear, even with every cell independently exempted`, () => {
+    for (const surface of Object.keys(phase === "candidate" ? local : all)) {
+      const data = phase === "candidate" ? fixture() : prior();
+      const { inventory } = data;
+      const keep = row => row.binding.surface !== surface;
+      inventory.attempts = inventory.attempts.filter(keep);
+      data.observations = data.observations.filter(keep);
+      const evaluate = () => run(phase, data, digest(inventory), digest(data.history));
+      assert.deepEqual(evaluate().reasons, ["coverage"], surface);
+      for (let p = 1; p <= 7; p++) for (const tier of ["brand-new", "free", "paid"])
+        for (const visit of ["first", "returning"]) for (const task of tasks) {
+          const cell = `${surface}:P${p}:${tier}:${visit}:${task}`;
+          inventory.exceptions.push({ cell, reason: "unsupported-client", reviewer: "examiner", evidence: digest(cell) });
+        }
+      assert.equal(evaluate().pass, false, surface);
+    }
+  });
+}
 
 test("one unreachable cell needs a specific independent review; no blanket exemption", () => {
   const data = fixture();
@@ -241,8 +279,8 @@ test("one unreachable cell needs a specific independent review; no blanket exemp
 });
 
 test("METHOD human work cannot be credited to a model or the grader", () => {
-  const data = fixture();
-  const evaluate = () => run("candidate", data, digest(data.inventory));
+  const data = prior();
+  const evaluate = () => run("published", data, digest(data.inventory), digest(data.history));
   function bind(index, change) {
     Object.assign(data.inventory.attempts[index].binding, change);
     Object.assign(data.observations[index].binding, change);
