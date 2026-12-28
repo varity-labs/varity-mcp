@@ -267,6 +267,18 @@ for (const toolset of ["local", "remote"]) {
     assert.doesNotMatch(message, /will retry|no charge|free|approved/i);
   });
 
+  for (const [rowAction, runAction] of [["check_logs", "contact_support"], ["contact_support", "check_logs"]]) {
+    test(`${toolset}: saved logs with row ${rowAction} and run ${runAction} do not authorize redeployment`, async () => {
+      const build = { classification: "user_workload_failure", stage: "build", code: "build_failed" };
+      const out = await summary({ deployment_id: "op-x" }, { ...build, action_code: rowAction },
+        { outcome: { ...build, action_code: runAction } }, ["compile error"]);
+      assert.deepEqual(out.data.build_error.lines, ["compile error"]);
+      assert.match(out.message, /The build failed.*build_error\.lines/);
+      assert.doesNotMatch(out.message, retryAdvice);
+      assert.match(out.message, /Contact Varity support/);
+    });
+  }
+
   test(`${toolset}: restoration, billing and saved build errors retain their own guidance`, async () => {
     const args = { deployment_id: "op-x" };
     const retained = await summary(args, {

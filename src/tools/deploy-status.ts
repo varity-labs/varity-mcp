@@ -310,10 +310,7 @@ function allowsMachineRetry(value: unknown): boolean {
     outcome.action_code === "retry" && outcome.retryable !== false;
 }
 
-/**
- * Explain the failed run even when the previous release is live (J-20).
- * Prefer the row's sealed outcome, keeping raw codes in data.outcome only.
- */
+/** Explain the failed run even when the previous release is live (J-20). */
 export function latestRunFailure(deployment: DeploymentRecord, runOutcome: unknown = null): string | null {
   const served = deployment.outcome ?? runOutcome;
   const outcome = (served && typeof served === "object" ? served : {}) as Record<string, unknown>;
@@ -334,7 +331,8 @@ export function latestRunFailure(deployment: DeploymentRecord, runOutcome: unkno
     : deployment.status === "live" ? "so the app retains its previous release." : "so this run did not deploy.";
   const summary = `${why}, ${result}`;
   if (billing) return `${summary} ${billing.action}`;
-  if (outcome.action_code === "contact_support") {
+  const runAction = (runOutcome as Record<string, unknown> | null)?.action_code;
+  if (outcome.action_code === "contact_support" || runAction === "contact_support") {
     if (classification === "platform_failure" && outcome.stage === "allocation" &&
         outcome.code === "platform_error" && outcome.diagnostic_code === "size_unavailable") {
       return `${summary} Another attempt with the same size will not help. Contact Varity support, or you can choose a larger size.`;
@@ -412,6 +410,7 @@ export function registerDeployStatusTool(server: McpServer, options: { probe: bo
         if (deployment_id) {
           const deployment = normalizeDeployment(await getDeployment(deployment_id));
           const run = await readRun(deployment.run_id);
+          const rowOutcome = deployment.outcome; // applyRun can replace a deploying row's outcome.
           applyRun(deployment, run);
           await probe([deployment]);
 
@@ -428,9 +427,9 @@ export function registerDeployStatusTool(server: McpServer, options: { probe: bo
           }
           if (buildError) {
             message += ` The error is shown below (the last ${buildError.lines.length} line(s) are in build_error.lines).`;
-            const outcome = (deployment.outcome ?? run.outcome) as Record<string, unknown> | null;
-            if (outcome?.classification === "user_workload_failure" && outcome.stage === "build" &&
-                outcome.code === "build_failed" && (outcome.action_code == null || outcome.action_code === "check_logs")) {
+            const observed = [rowOutcome, run.outcome].filter(value => value != null) as Record<string, unknown>[];
+            if (observed.length && observed.every(o => o.classification === "user_workload_failure" && o.stage === "build" &&
+                o.code === "build_failed" && o.retryable !== false && (o.action_code == null || o.action_code === "check_logs"))) {
               message += " Fix that in the app's code, then deploy again with varity_deploy.";
             }
           } else if (!failure && (run.status === "deploying" || deployment.status === "deploying")) {
