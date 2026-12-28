@@ -14,9 +14,14 @@ const invalid = () => errorResponse("INVALID_RUN_RESPONSE", "Varity could not ve
 const mismatch = () => errorResponse("RUN_MISMATCH", "This response does not match the receipt.", "Check both IDs on the original receipt.");
 const signIn = () => errorResponse("NOT_AUTHENTICATED", "Sign-in required.", "Reconnect Varity and retry.");
 
+// Only run and saved-build views: deployment detail has a separate registry id.
+function aliasesAgree(row: Row, receipt: Receipt) {
+  return ["run_id", "runId"].every(field => !(field in row) || row[field] === receipt.run_id) &&
+    ["deployment_id", "deploymentId", "id"].every(field => !(field in row) || row[field] === receipt.deployment_id);
+}
+
 export function matchesReceipt(run: Row, receipt: Receipt) {
-  return run?.run_id === receipt.run_id && run.deployment_id === receipt.deployment_id &&
-    (!("id" in run) || run.id === receipt.deployment_id);
+  return run?.run_id === receipt.run_id && run.deployment_id === receipt.deployment_id && aliasesAgree(run, receipt);
 }
 
 function failure(err: unknown, resource: "run" | "logs" = "run") {
@@ -71,6 +76,12 @@ async function status(receipt: Receipt, attempt: NonNullable<ReturnType<typeof p
   return successResponse(data, `Run status: ${attempt.public_status}. Current serving state: ${current.serving_status.state}.`, data);
 }
 
+// Gateway buildLogBody: even a partial saved error is final, never retryable.
+function validCompleteness(log: Row) {
+  if (log.complete === true) return !("warning_code" in log) && (!("retryable" in log) || log.retryable === false);
+  return log.complete === false && log.warning_code === "logs_incomplete" && log.retryable === false;
+}
+
 async function buildLog(receipt: Receipt, limit: number, key: string) {
   let log: Row;
   try {
@@ -78,13 +89,8 @@ async function buildLog(receipt: Receipt, limit: number, key: string) {
   } catch (err) {
     return failure(err, "logs");
   }
-  if (log?.source !== "build") return invalid();
-  // Saved build errors never borrow another attempt's output. A matching alias
-  // cannot override a source marker or a second, conflicting identity.
-  if ("attempt" in log || "source_run_id" in log || "sourceRunId" in log ||
-      ("run_id" in log && log.run_id !== receipt.run_id) || ("runId" in log && log.runId !== receipt.run_id) ||
-      ("id" in log && log.id !== receipt.deployment_id) ||
-      ("deployment_id" in log && log.deployment_id !== receipt.deployment_id)) return invalid();
+  if (log?.source !== "build" || !aliasesAgree(log, receipt) || !validCompleteness(log)) return invalid();
+  if ("attempt" in log || "source_run_id" in log || "sourceRunId" in log) return invalid();
   if (!Array.isArray(log.lines) || !log.lines.length || log.count !== log.lines.length ||
       !log.lines.every(line => typeof line === "string" && line.length > 0)) return invalid();
   const observed = log.observed_at;

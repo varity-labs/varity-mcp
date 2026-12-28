@@ -61,6 +61,7 @@ test("a fresh agent sees failed A separately from latest B", async (t) => {
 
 const saved = { source: "build", lines: ["first", "failed: local-test vk_testsecret"], count: 2,
   complete: true, observed_at: "2026-11-18T12:00:00.000Z", detail: "PRIVATE" };
+const savedPartial = { ...saved, complete: false, warning_code: "logs_incomplete", retryable: false };
 
 function success(result) {
   assert.ok(!result.isError, result.content[0].text);
@@ -171,7 +172,7 @@ test("missing saved log, temporary failure and malformed or wrong-source output 
 });
 
 test("build evidence is bounded; missing evidence is never completed or timestamped locally", async (t) => {
-  const routes = { [run]: failed, [logs]: { ...saved, observed_at: null, complete: undefined } };
+  const routes = { [run]: failed, [logs]: { ...savedPartial, observed_at: null } };
   gateway(t, routes);
   const partial = success(await call("logs"));
   assert.equal(partial.complete, false);
@@ -263,10 +264,53 @@ test("a conflicting build id must not disclose saved lines", async (t) => {
 });
 
 for (const toolset of ["local", "remote"]) {
+  const options = { toolset, credentialProvider: async () => "local-test" };
+  test(`${toolset}: conflicting run aliases stop before any further read`, async (t) => {
+    const routes = { [logs]: { ...saved, lines: ["compiler B"], count: 1 }, [detail]: latest };
+    const calls = gateway(t, routes);
+    for (const aliases of [{ runId: B }, { deploymentId: B }, { runId: A, deploymentId: B }]) {
+      routes[run] = { ...failed, ...aliases };
+      for (const tool of ["logs", "status"]) {
+        const result = await call(tool, receipt, undefined, options);
+        assert.deepEqual(calls.splice(0), [["GET", run, "error"]]);
+        assert.doesNotMatch(JSON.stringify(result), /compiler B/);
+        refused(result, "RUN_MISMATCH");
+      }
+    }
+  });
+
+  test(`${toolset}: a saved deploymentId must agree with the receipt`, async (t) => {
+    const routes = { [run]: { ...failed, runId: A, deploymentId: D } };
+    const calls = gateway(t, routes);
+    for (const aliases of [{ deploymentId: B }, { ...receipt, id: D, deploymentId: B }]) {
+      routes[logs] = { ...saved, ...aliases, lines: ["compiler B"], count: 1 };
+      const result = await call("logs", receipt, undefined, options);
+      assert.deepEqual(calls.splice(0), [["GET", run, "error"], ["GET", logs, "error"]]);
+      assert.ok(!JSON.stringify(result).includes("compiler B"), "exposed another deployment's output");
+      refused(result, "INVALID_RUN_RESPONSE");
+    }
+  });
+
+  test(`${toolset}: contradictory saved completeness is not evidence`, async (t) => {
+    const routes = { [run]: failed };
+    const calls = gateway(t, routes);
+    for (const metadata of [
+      { warning_code: "logs_incomplete" }, { retryable: true }, { complete: undefined }, { complete: "true" },
+      { complete: false }, { complete: false, warning_code: "logs_incomplete" },
+      { complete: false, warning_code: "logs_incomplete", retryable: true },
+      { complete: false, warning_code: "unknown", retryable: false },
+    ]) {
+      routes[logs] = { ...saved, ...metadata };
+      const result = await call("logs", receipt, undefined, options);
+      assert.deepEqual(calls.splice(0), [["GET", run, "error"], ["GET", logs, "error"]]);
+      refused(result, "INVALID_RUN_RESPONSE");
+    }
+  });
+
   test(`${toolset}: contradictory saved build provenance never exposes another attempt`, async (t) => {
     const routes = { [run]: failed };
     const calls = gateway(t, routes);
-    const read = () => call("logs", receipt, undefined, { toolset, credentialProvider: async () => "local-test" });
+    const read = () => call("logs", receipt, undefined, options);
     for (const provenance of [
       { attempt: "earlier", source_run_id: B }, { attempt: "earlier" }, { source_run_id: B },
       { sourceRunId: B }, { run_id: B }, { runId: B }, { run_id: A, runId: B }, { runId: A, run_id: B },
@@ -279,7 +323,7 @@ for (const toolset of ["local", "remote"]) {
       assert.ok(!JSON.stringify(result).includes(B));
       refused(result, "INVALID_RUN_RESPONSE");
     }
-    routes[logs] = { ...saved, ...receipt, complete: false };
+    routes[logs] = { ...savedPartial, ...receipt };
     const partial = success(await read());
     assert.equal(partial.complete, false);
     assert.equal(partial.log_lines[0], "first");
