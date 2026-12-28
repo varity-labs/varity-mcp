@@ -41,11 +41,12 @@ function time(value) {
   return date.getTime();
 }
 
-function identity(value) {
-  requireValid(fields(value, "commit version tarball dependencies catalog gateway pins registry"));
-  requireValid(commit(value.commit) && commit(value.gateway) && version(value.version));
+function identity(value, clientOnly) {
+  requireValid(fields(value, clientOnly ? "commit version tarball dependencies catalog pins registry"
+    : "commit version tarball dependencies catalog gateway pins registry"));
+  requireValid(commit(value.commit) && (clientOnly || commit(value.gateway)) && version(value.version));
   requireValid([value.tarball, value.dependencies, value.catalog].every(sha));
-  requireValid(fields(value.pins, "plugin gateway portal") && Object.values(value.pins).every(version));
+  requireValid(fields(value.pins, clientOnly ? "plugin" : "plugin gateway portal") && Object.values(value.pins).every(version));
   const r = value.registry;
   if (r !== null) {
     requireValid(fields(r, "name package version integrity") && r.name === "io.github.varity-labs/varity-mcp"
@@ -56,6 +57,13 @@ function identity(value) {
 
 const surfaces = { bare: "mcp-stdio", full: "plugin", standalone: "plugin",
   claude: "mcp-hosted", chatgpt: "mcp-hosted" };
+const unpacked = ["bare", "standalone"];
+const phases = new Map([
+  ["candidate", { candidate: "candidate", required: unpacked }],
+  ["published", { candidate: "candidate", required: Object.keys(surfaces) }],
+  ["client-candidate", { candidate: "client-candidate", required: unpacked, clientOnly: true }],
+  ["client-published", { candidate: "client-candidate", required: [...unpacked, "full"], clientOnly: true }],
+]);
 const localClients = new Set(["cursor", "vscode", "vscode-insiders", "windsurf", "claude-code",
   "claude-desktop", "codex", "opencode"]);
 const core = new Set(["T1", "T2", "T3", "T4", "T10"]);
@@ -150,12 +158,13 @@ function failureRecord(row) {
 
 function priorCohorts(history, inventory, seen, reasons) {
   requireValid(list(history, 1000));
+  const { candidate } = phases.get(inventory.phase);
   let latest = null;
   let failures = 0;
   let closed = 0;
   for (const cohort of history) {
     requireValid(fields(cohort, "phase artifact accepted closedAt attempts") && sha(cohort.artifact)
-      && ["candidate", "published"].includes(cohort.phase) && typeof cohort.accepted === "boolean"
+      && phases.get(cohort.phase)?.candidate === candidate && typeof cohort.accepted === "boolean"
       && list(cohort.attempts, 10_000) && cohort.attempts.length);
     requireValid(time(cohort.closedAt) >= closed && time(cohort.closedAt) <= time(inventory.sealedAt));
     closed = time(cohort.closedAt);
@@ -178,13 +187,15 @@ function priorCohorts(history, inventory, seen, reasons) {
   }
   requireValid(latest ? latest.artifact === digest(inventory.lastAccepted) && inventory.lastAccepted !== null
     : inventory.lastAccepted === null);
-  if (inventory.phase === "published") requireValid(latest?.phase === "candidate");
+  if (inventory.phase !== candidate) requireValid(latest?.phase === candidate);
   return failures;
 }
 
 function checkRelease({ phase, intended, lastAccepted, shipping }) {
   requireValid(shipping.registry !== null);
-  if (phase === "candidate") {
+  const { candidate, clientOnly } = phases.get(phase);
+  if (phase === candidate) {
+    if (clientOnly) requireValid(intended.pins.plugin === shipping.pins.plugin);
     requireValid(intended.registry === null);
     return;
   }
@@ -244,7 +255,8 @@ function reconcile(observations, plans, seen, sealedAt, reasons, cells) {
 }
 
 function evaluate(phase, evidence) {
-  requireValid(process.argv.length === 3 && ["candidate", "published"].includes(phase));
+  requireValid(process.argv.length === 3 && phases.has(phase));
+  const { clientOnly, required: requiredSurfaces } = phases.get(phase);
   requireValid(fields(evidence, "inventory history observed observations"));
   const { inventory, history, observed, observations } = evidence;
   if (digest(inventory) !== process.env.JOURNEY_INVENTORY_SHA256) return { pass: false, reasons: ["inventory_seal"] };
@@ -254,8 +266,8 @@ function evaluate(phase, evidence) {
   const now = Date.now();
   requireValid(inventory.phase === phase && id(custodian) && time(sealedAt) <= now && now < time(expiresAt));
   requireValid(list(attempts, 10_000) && attempts.length && list(observations, 10_000));
-  [intended, shipping, observed].forEach(identity);
-  if (lastAccepted !== null) identity(lastAccepted);
+  for (const value of [intended, shipping, observed]) identity(value, clientOnly);
+  if (lastAccepted !== null) identity(lastAccepted, clientOnly);
   const changes = (from, to) => Object.keys(from).filter(k => !equal(from[k], to[k]));
   const drift = changes(intended, observed);
   const reasons = new Set();
@@ -263,7 +275,6 @@ function evaluate(phase, evidence) {
   checkRelease(inventory);
   const seen = { ids: new Set(), scenarios: new Set(), proof: new Set() };
   const priorFailures = priorCohorts(history, inventory, seen, reasons);
-  const requiredSurfaces = phase === "candidate" ? ["bare", "standalone"] : Object.keys(surfaces);
   const cells = requirements(requiredSurfaces);
   exemptCells(inventory, seen, cells);
   const plans = planAttempts(inventory, seen, cells);
@@ -276,11 +287,13 @@ function evaluate(phase, evidence) {
     drift, ...counts, priorFailures };
 }
 
+const phase = process.argv[2];
 let report;
 try {
-  report = evaluate(process.argv[2], await readEvidence());
+  report = evaluate(phase, await readEvidence());
 } catch {
   report = { pass: false, reasons: ["invalid_input"] };
 }
+if (phases.get(phase)?.clientOnly) report.phase = phase;
 console.log(JSON.stringify(report));
 process.exitCode = report.pass ? 0 : 1;

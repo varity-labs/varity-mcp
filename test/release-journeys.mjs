@@ -47,10 +47,17 @@ const published = { ...candidate, pins: { plugin: "0.2.0", gateway: "0.2.0", por
 const local = { bare: "mcp-stdio", standalone: "plugin" };
 const pinned = { full: "plugin", claude: "mcp-hosted", chatgpt: "mcp-hosted" };
 const all = { ...local, ...pinned };
+const native = { ...local, full: "plugin" };
 
-function fixture(phase = "candidate", surfaces = phase === "candidate" ? local : all) {
-  const intended = phase === "candidate" ? candidate : published;
-  const inventory = { phase, shipping, lastAccepted: phase === "candidate" ? null : candidate,
+function clientIdentity({ gateway, pins, ...rest }) {
+  return { ...rest, pins: { plugin: pins.plugin } };
+}
+
+function fixture(phase = "candidate", surfaces = local) {
+  const before = phase.endsWith("candidate");
+  const project = phase.startsWith("client-") ? clientIdentity : value => value;
+  const intended = project(before ? candidate : published);
+  const inventory = { phase, shipping: project(shipping), lastAccepted: before ? null : project(candidate),
     intended, sealedAt, expiresAt, custodian: "keeper", attempts: [], exceptions: [] };
   const observations = [];
   for (const [surface, entry_point] of Object.entries(surfaces))
@@ -157,18 +164,96 @@ test("sealing an out-of-order core path does not make it valid", () => {
   assert.equal(run("candidate", data, digest(data.inventory)).pass, false);
 });
 
-function prior() {
-  const data = fixture("published");
+function prior(phase = "published", surfaces = all) {
+  const data = fixture(phase, surfaces);
+  const previous = phase === "published" ? "candidate" : "client-candidate";
   data.history = [
-    { phase: "candidate", artifact: digest(shipping), accepted: false, closedAt: sealedAt,
+    { phase: previous, artifact: digest(data.inventory.shipping), accepted: false, closedAt: sealedAt,
       attempts: [{ id: "prior-failed", scenario_id: "p1a-paid-plugin-aaaaaaaa", evidence: digest("failure"),
         status: "failed", failure: { stage: "T4", owner: "adapter", recovery: "verified" } }] },
-    { phase: "candidate", artifact: digest(candidate), accepted: true, closedAt: sealedAt,
+    { phase: previous, artifact: digest(data.inventory.lastAccepted), accepted: true, closedAt: sealedAt,
       attempts: [{ id: "prior-passed", scenario_id: "p1a-paid-plugin-bbbbbbbb", evidence: digest("success"),
         status: "passed", failure: null }] },
   ];
   return data;
 }
+
+function sealed(data) {
+  return run(data.inventory.phase, data, digest(data.inventory), digest(data.history));
+}
+
+for (const phase of ["client-candidate", "client-published"]) {
+  test(`${phase}: sealed client-only cohort reports its own phase`, () => {
+    const before = phase === "client-candidate";
+    const report = sealed(before ? fixture(phase) : prior(phase, native));
+    assert.equal(report.pass, true);
+    assert.equal(report.phase, phase);
+    assert.deepEqual([report.passed, report.attempts, report.steps, report.priorFailures],
+      before ? [252, 252, 2604, 0] : [378, 378, 3906, 1]);
+  });
+}
+
+test("client phases reject out-of-scope consumers and exceptions; legacy published still needs hosted", () => {
+  for (const [surface, entry] of Object.entries(pinned)) {
+    const data = fixture("client-candidate", { ...local, [surface]: entry });
+    assert.equal(sealed(data).pass, false);
+  }
+  assert.equal(sealed(prior("client-published", all)).pass, false);
+  for (const data of [fixture("client-candidate"), prior("client-published", native)]) {
+    data.inventory.exceptions.push({ cell: "claude:P1:paid:first:T1", reason: "unsupported-client",
+      reviewer: "examiner", evidence: digest("review") });
+    assert.equal(sealed(data).pass, false);
+  }
+  assert.deepEqual(sealed(prior("published", native)).reasons, ["coverage"]);
+});
+
+test("client identity rejects invented service fields, pin overrides and re-bound artifact changes", () => {
+  for (const data of [fixture("client-candidate"), prior("client-published", native)]) {
+    const before = data.inventory.phase === "client-candidate";
+    for (const change of [
+      { gateway: shipping.gateway }, { pins: shipping.pins },
+      { pins: { plugin: before ? candidate.version : shipping.version } },
+      ...(before ? [] : [{ registry: null }, { registry: { ...published.registry, integrity: "" } },
+        { tarball: shipping.tarball }, { commit: shipping.commit },
+        { dependencies: digest("different") }, { catalog: digest("different") }]),
+    ]) {
+      const changed = structuredClone(data);
+      Object.assign(changed.inventory.intended, change);
+      changed.observed = changed.inventory.intended;
+      const artifact = digest(changed.observed);
+      for (const row of [...changed.inventory.attempts, ...changed.observations]) row.binding.artifact = artifact;
+      assert.equal(sealed(changed).pass, false, JSON.stringify(change));
+    }
+  }
+});
+
+test("client history, trials and seals cannot cross scopes or hide prior failure", () => {
+  const data = prior("client-published", native);
+  const inventorySeal = digest(data.inventory);
+  const historySeal = digest(data.history);
+  for (const mutate of [
+    d => { d.history = []; d.inventory.lastAccepted = null; },
+    d => { d.history[1].phase = "candidate"; },
+    d => { d.history[1].phase = "client-published"; },
+    d => { d.history[0].phase = "published"; },
+    d => { d.history[0].attempts[0].failure.recovery = "open"; },
+    d => { d.observations[0].evidence = d.history[1].attempts[0].evidence; },
+    d => { d.inventory.attempts[0].binding.phase = d.observations[0].binding.phase = "published"; },
+    d => { d.inventory.attempts[0].binding.grader = d.observations[0].binding.grader = "walker"; },
+    d => { d.observations[0].steps[0].observed = 2; },
+    d => { d.inventory.attempts[1].tasks.reverse(); d.observations[1].steps.reverse(); },
+    d => { d.observed.registry.integrity = shipping.registry.integrity; },
+  ]) {
+    const changed = structuredClone(data);
+    mutate(changed);
+    assert.equal(sealed(changed).pass, false, String(mutate));
+  }
+  const evaluate = () => run("client-published", data, inventorySeal, historySeal);
+  data.history.shift();
+  assert.deepEqual(evaluate().reasons, ["history_seal"]);
+  data.inventory.phase = "published";
+  assert.deepEqual(evaluate().reasons, ["inventory_seal"]);
+});
 
 test("published: bind accepted candidate, registry, exact bytes and all three pins; retain prior failures", () => {
   const data = prior();
@@ -241,10 +326,12 @@ test("three of seven, two blocked separately; omitting four failures from either
   assert.deepEqual(run("candidate", data, seal).reasons, ["inventory_seal"]);
 });
 
-for (const phase of ["candidate", "published"]) {
+for (const [phase, required] of Object.entries({
+  candidate: local, published: all, "client-candidate": local, "client-published": native,
+})) {
   test(`${phase}: no required surface can disappear, even with every cell independently exempted`, () => {
-    for (const surface of Object.keys(phase === "candidate" ? local : all)) {
-      const data = phase === "candidate" ? fixture() : prior();
+    for (const surface of Object.keys(required)) {
+      const data = phase.endsWith("candidate") ? fixture(phase) : prior(phase, required);
       const { inventory } = data;
       const keep = row => row.binding.surface !== surface;
       inventory.attempts = inventory.attempts.filter(keep);

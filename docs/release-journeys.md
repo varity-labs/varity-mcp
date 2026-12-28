@@ -36,6 +36,38 @@ change them. Counts below assume no exceptions and no extra attempts.
 On each surface verify the conversation, return visit and cleanup. Missing
 operator authority or unverified identity blocks release.
 
+### Independent client-only review
+
+For a release scoped to local consumers, use this separate pair instead:
+
+```sh
+node scripts/release-journeys.mjs client-candidate < client-candidate-evidence.json
+node scripts/release-journeys.mjs client-published < client-published-evidence.json
+```
+
+* Before npm, `client-candidate` requires the same bare and standalone trials
+  and isolation as `candidate`. Measure the shipping plugin pin independently;
+  `intended.pins.plugin` must retain it. Test that plugin separately, without
+  overriding its launcher or counting it as a candidate trial.
+* After npm and the plugin pin refresh, `client-published` requires fresh bare,
+  standalone and native `full` plugin trials (378 trials, 3,906 steps). Verify
+  the real launcher loads the released version. Neither hosted attempts nor
+  hosted exceptions belong in either client phase.
+* In **every** client identity omit `gateway` and use only `{plugin}` in `pins`.
+  The published plugin pin must equal the release version. Keep all other
+  identity, Registry, integrity and accepted-candidate checks below. The latest
+  accepted predecessor for `client-published` must be `client-candidate`.
+* Use the exact command phase in the sealed inventory and each registration
+  binding and observation. Retain a separate sealed history with only the two
+  client phases, including failures. Client reports include `phase`. Never
+  relabel or reuse trials between scopes. A client report cannot clear the
+  five-surface gate, prove hosted behavior or verify a CLI wheel.
+
+Separately bind the exact wheel digest and authorized deployment and run IDs
+through CLI → MCP → plugin. Check that returning to a saved run neither repeats
+a write nor substitutes a newer run. Repeat with the published wheel after
+both publications; require that evidence alongside `client-published`.
+
 ## Measure the release identity
 
 From the reviewed checkout use the same OS, architecture, Node and npm versions
@@ -56,7 +88,7 @@ Only `mode: "isolated"` qualifies. Record the command's `version`, `local` and
 `remote` tool counts, `catalog` and `dependencies` with the platform, toolchain,
 reviewed source commit, pack SHA256, install provenance and registry integrity
 where applicable. Keep this record outside the repo. Independently verify the
-installed bytes, actual editor/plugin and serving gateway identities. Neither
+installed bytes, actual editor/plugin and, for the original phases, serving gateway identities. Neither
 lock metadata nor an in-memory SDK exchange proves those facts or a user trial.
 `node scripts/release-fingerprint.mjs --source` after a build measures the
 checkout for tests only. Never substitute it for an unavailable authorized
@@ -229,7 +261,7 @@ independent inspection, not by copying expected fields as in this illustration.
   still block; verified prior failures stay counted. No prior success supplies
   current coverage.
 
-The report contains only fixed reasons, field names and counts. `intentional`
+The report contains only fixed labels, field names and counts. `intentional`
 compares shipping to intended; `drift` compares intended to observed. Exit 1 on
 any unmet gate, malformed record or missing seal. If this evaluator regresses,
 revert it and retain the original records and manual gates. Never waive a gate.
