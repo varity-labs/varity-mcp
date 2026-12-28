@@ -128,8 +128,13 @@ independent inspection, not by copying expected fields as in this illustration.
   order, including non-core tasks. Evidence is
   the SHA256 reference to the independently retained record, including literal
   copy, prompts/actions, step timing, outcomes and failure owner file:line.
-  Counts are integers 0–100,000, elapsed time 1–86,400,000 ms and actual cost
-  0–1,000,000,000 micro-USD. Unknown is not zero. `observed` friction 0–3 and
+  Counts are integers 0–100,000 and elapsed time 1–86,400,000 ms. `costMicros`
+  is the incremental charge attributable to this step (0–1,000,000,000
+  micro-USD), not the account balance change or unrelated running costs.
+  E1–E10 require an independently verified numeric zero. Keep any actual charge
+  as a failure even after recovery or refund. Never substitute zero for unknown
+  or missing evidence; record the gap and keep the attempt in the denominator.
+  `observed` friction 0–3 and
   SEQ 1–7 both control: only observed ≤1 and SEQ ≥5 pass. `clarity` attests
   time to live, cost before commitment, first-time success and secret safety;
   `plainLanguage` attests the METHOD language check. Both must be true. Error

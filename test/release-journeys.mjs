@@ -83,6 +83,28 @@ test("candidate: 630 independent real-client shaped trials including the Ops pro
   assert.deepEqual(report.drift, []);
 });
 
+test("E1–E10 require explicit zero incremental charge, even after verified recovery", () => {
+  const data = fixture();
+  const seal = digest(data.inventory);
+  const step = task => data.observations[0].steps.find(s => s.task === task);
+  for (const task of ["E4", "E1", "E2", "E3", "E5", "E6", "E7", "E8", "E9", "E10"]) {
+    const error = step(task);
+    const original = error.costMicros;
+    error.costMicros = task === "E4" ? 1_000_000 : 1;
+    const result = run("candidate", data, seal);
+    assert.equal(result.pass, false, task);
+    assert.deepEqual([result.passed, result.attempts], [629, 630]);
+    assert.ok(result.reasons.includes("trial_failed"));
+    error.costMicros = original;
+  }
+  step("T4").costMicros = 1_000_000;
+  assert.equal(run("candidate", data, seal).pass, true);
+  step("E4").costMicros = null;
+  assert.equal(run("candidate", data, seal).pass, false);
+  delete step("E4").costMicros;
+  assert.equal(run("candidate", data, seal).pass, false);
+});
+
 test("resealing an array surface cannot satisfy a string surface", () => {
   const data = fixture();
   data.inventory.attempts[0].binding.surface = ["bare"];
