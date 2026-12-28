@@ -7,18 +7,25 @@ import { isDeepStrictEqual as equal } from "node:util";
 import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads";
 
 const mcp = "@varity-labs/mcp";
-// Reviewed membership from ARCHITECTURE.md and test/remote-toolset.mjs.
-// Never derive this gate from the factory being measured.
+// test/remote-toolset.mjs at 78a4333 and dd709f1. Metrics joined both
+// surfaces in 93a614a. Never infer a version contract from the observation.
 const shared = [
   "balance", "cost_calculator", "delete_deployment", "deploy", "deploy_logs", "deploy_status",
-  "deploy_template", "deployment_metrics", "list_templates", "redeploy", "search_docs", "template_info",
+  "deploy_template", "list_templates", "redeploy", "search_docs", "template_info",
 ];
-const membership = {
+const preMetrics = {
   local: [...shared, "agent_info", "build", "create_repo", "deploy_agent", "dev_server", "doctor",
     "domain_add", "domain_remove", "domain_verify", "install_deps", "list_agents", "login", "logout",
     "machines_create", "machines_delete", "machines_list", "migrate", "open_browser", "set_env"],
   remote: [...shared, "show_deployment"],
 };
+const reviewed = new Map([
+  ["2.3.30", preMetrics],
+  ["2.3.32", {
+    local: [...preMetrics.local, "deployment_metrics"],
+    remote: [...preMetrics.remote, "deployment_metrics"],
+  }],
+]);
 
 function read(path) {
   check(realpathSync(path) === path && lstatSync(path).isFile());
@@ -51,7 +58,8 @@ async function surface(require, factory, version, toolset) {
     const { tools, nextCursor } = await client.listTools(undefined, { timeout: 5000 });
     check(nextCursor === undefined);
     tools.sort((a, b) => compare(a.name, b.name));
-    check(equal(tools.map(t => t.name), membership[toolset].map(name => `varity_${name}`).sort()));
+    const names = reviewed.get(version)[toolset];
+    check(equal(tools.map(t => t.name), names.map(name => `varity_${name}`).sort()));
     for (const t of tools) {
       check(/^[\w.-]{1,128}$/.test(t.name) && t.title?.trim() && t.description?.trim()
         && ["readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"]
@@ -166,6 +174,7 @@ async function measure(args) {
   check(isolated ? args.length === 2 && args[1] : args.length === 1 && args[0] === "--source");
   const root = isolated ? resolve(args[1]) : resolve(import.meta.dirname, "..");
   const { target, version, dependencies, visited } = runtimeTree(root, isolated);
+  check(reviewed.has(version));
   const require = createRequire(join(root, target, "package.json"));
   // Apply to both ESM and CommonJS, including imports within the target SDK.
   module.registerHooks({

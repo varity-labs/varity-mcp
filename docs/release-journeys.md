@@ -64,10 +64,13 @@ install or retry an installation that was refused.
 
 * `catalog` hashes `{local,remote}`, each `{instructions,tools}` from a separate
   initialization and complete `tools/list` on the exported factory. No tool
-  runs. Names must exactly match the reviewed local and remote sets in the
-  producer, independently checked against [the factory contract](../test/remote-toolset.mjs).
-  Review intentional membership changes before measuring, never from the
-  observation itself. Sort tools by name, retain full tool objects and preserve nested arrays.
+  runs. The verified package version selects an exact pair of reviewed sets;
+  there is no fallback for unknown versions. The pre-metrics contract at
+  `78a4333` has 30 local and 12 remote names. The contract after `93a614a`
+  adds `varity_deployment_metrics` to both. Before adding a version, check
+  [the factory contract](../test/remote-toolset.mjs) at its exact source,
+  not the observation itself. Sort tools by name, retain full tool objects
+  and preserve nested arrays. Hash each target's own instructions and hints.
 * `dependencies` hashes the npm v3 lock's runtime `{path,version,integrity}`
   records sorted by project-relative lock path, excluding the project, MCP and
   dev-only packages. Require matching installed manifests, unlinked packages,

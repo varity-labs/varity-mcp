@@ -133,7 +133,7 @@ test("a transitive request must accept its actual resolution even when manifest 
 // Alter only the response on the wire, leaving the genuine factory and all
 // other tool definitions intact. No expected membership comes from this data.
 function catalogFixture(t) {
-  const { root, dir, lock } = fixture(t);
+  const { root, dir, lock, pkg, project } = fixture(t);
   renameSync(join(dir, "dist/server.js"), join(dir, "dist/original.js"));
   writeFileSync(join(dir, "dist/server.js"), `
     import { createVarityServer as original } from "./original.js";
@@ -141,7 +141,7 @@ function catalogFixture(t) {
     const change = createRequire(import.meta.url)("../change.json");
     export function createVarityServer(options) {
       const server = original(options);
-      if (options.toolset !== change.surface) return server;
+      if (!change.preMetrics && options.toolset !== change.surface) return server;
       const connect = server.connect.bind(server);
       server.connect = transport => {
         const send = transport.send.bind(transport);
@@ -149,8 +149,16 @@ function catalogFixture(t) {
           const result = message.result;
           if (result?.instructions && change.kind === "instructions") result.instructions += " Changed.";
           const tools = result?.tools;
-          if (tools) switch (change.kind) {
-            case "remove": tools.pop(); break;
+          if (tools && change.preMetrics) {
+            result.tools = tools.filter(tool => tool.name !== "varity_deployment_metrics");
+            for (const tool of result.tools) {
+              if (["varity_deploy", "varity_deploy_template", "varity_deploy_agent"].includes(tool.name)) {
+                tool.annotations.destructiveHint = false;
+              }
+            }
+          }
+          if (tools && options.toolset === change.surface) switch (change.kind) {
+            case "remove": result.tools.pop(); break;
             case "rename": tools[0].name = "varity_unreviewed"; break;
             case "duplicate": tools[0].name = tools[1].name; break;
             case "empty": tools.length = 0; break;
@@ -171,12 +179,39 @@ function catalogFixture(t) {
       };
       return server;
     }`);
-  function change(kind, surface = "remote") {
-    write(join(dir, "change.json"), { kind, surface });
+  function change(kind, surface = "remote", preMetrics = false) {
+    write(join(dir, "change.json"), { kind, surface, preMetrics });
     return ["--isolated", root];
   }
-  return { root, lock, change };
+  function version(value) {
+    pkg.version = project.dependencies[pkg.name] = lock.packages[target].version = value;
+    write(join(dir, "package.json"), pkg);
+    write(join(root, "package.json"), project);
+    write(join(root, "package-lock.json"), lock);
+  }
+  return { root, lock, change, version };
 }
+
+// Membership and deploy hints from 78a4333, not a reconstruction of its bytes.
+test("shipping membership before metrics is complete only at the reviewed shipping version", t => {
+  const { change, version } = catalogFixture(t);
+  version("2.3.30");
+  const shipping = measure(...change("none", "remote", true));
+  assert.deepEqual([shipping.version, shipping.local, shipping.remote], ["2.3.30", 30, 12]);
+  refuse(...change("none"));
+  for (const surface of ["local", "remote"]) refuse(...change("remove", surface, true));
+  version("2.3.32");
+  refuse(...change("none", "remote", true));
+  const candidate = measure(...change("none"));
+  assert.deepEqual([candidate.version, candidate.local, candidate.remote], ["2.3.32", 31, 13]);
+});
+
+test("an unreviewed version cannot borrow either reviewed catalog", t => {
+  const { change, version } = catalogFixture(t);
+  version("2.3.31");
+  refuse(...change("none"));
+  refuse(...change("none", "remote", true));
+});
 
 test("reject one genuine tool removed without a cursor and same-count substitutions on either surface", t => {
   const { change } = catalogFixture(t);
