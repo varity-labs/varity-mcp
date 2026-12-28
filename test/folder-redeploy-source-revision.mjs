@@ -156,6 +156,7 @@ test("T1: a dynamic app this private copy runs is updated in place through an ap
   assert.match(revision.headers["Idempotency-Key"], /^mcp-source-revision:[0-9a-f-]{36}$/);
   assert.equal(out.data.update, "in_place");
   assert.equal(out.data.id, RECORD_ID);
+  assert.equal(out.data.deployment_id, undefined, "an older receipt's registry id is not a durable id");
   assert.equal(out.data.source, "varity_private_repository");
   assert.match(out.message, /is updating my-site in place; its settings and any attached AI key are kept\./);
 });
@@ -164,6 +165,40 @@ test("T2: a static app with the same name is still deployed by the same-name cre
   const { isError, calls } = await deploy(base({ [LOCATOR]: [detail("detail_dynamic", (d) => ({ ...d, runtime: "static" }))] }));
   assert.equal(isError, false);
   assert.deepEqual(routes(calls), [LOCATOR, LOCATOR, HOSTED, CHANGES, CREATE, RUN]);
+});
+
+test("source revision hands off the durable ID, not the registry ID, after disconnect", async () => {
+  // Gateway af8f7e108 public-api.ts:2636–2644 adds deployment_id to the older fixture.
+  const { out } = await deploy(base({
+    [REVISION]: [answer("source_revision_accepted", (b) => ({ ...b, commit_sha: HEAD, deployment_id: OPS_ID }))],
+    [RUN]: [200, { id: RECORD_ID, deployment_id: OPS_ID, run_id: RUN_ID, public_status: "live", outcome: "PRIVATE" }],
+  }));
+  const { id, deployment_id, run_id } = out.data;
+  assert.equal(id, RECORD_ID);
+  assert.equal(deployment_id, OPS_ID);
+  assert.equal(run_id, RUN_ID);
+  assert.equal(out.data.public_status, null, "an inconsistent run alias cannot prove the accepted attempt succeeded");
+  assert.doesNotMatch(JSON.stringify(out), /PRIVATE/);
+  assert.match(out.message, /deployment_id and run_id/);
+  const client = await connect();
+  const lookup = `GET /api/deployments/${OPS_ID}`;
+  const stub = stubGateway({
+    [RUN]: [200, { id: OPS_ID, deployment_id, run_id, public_status: "live" }],
+    [lookup]: detail("detail_dynamic", (d) => ({ ...d, run_id: "e939238d-6129-4379-80ca-925c98e641ef" })),
+    [`${RUN}/logs`]: [404, { code: "build_log_not_found" }],
+  });
+  try {
+    const read = (tool, value) => client.callTool({ name: `varity_deploy_${tool}`, arguments: { deployment_id: value, run_id } });
+    const result = await read("status", deployment_id);
+    assert.equal(result.structuredContent.data.public_status, "live");
+    assert.notEqual(result.structuredContent.data.current.run_id, run_id);
+    assert.equal(JSON.parse((await read("logs", deployment_id)).content[0].text).error.code, "build_log_not_found");
+    for (const tool of ["status", "logs"]) assert.equal((await read(tool, id)).isError, true);
+    assert.deepEqual(routes(stub.calls), [RUN, lookup, RUN, `${RUN}/logs`, RUN, RUN]);
+  } finally {
+    stub.restore();
+    await client.close();
+  }
 });
 
 test("T3: only a served deployment_not_found means a first deploy; an unread answer never becomes a create (R8)", async () => {

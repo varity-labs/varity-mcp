@@ -4,6 +4,7 @@ import { successResponse, errorResponse } from "../utils/responses.js";
 import { getDeploymentLogs, VarityPublicApiError } from "../utils/public-api.js";
 import { stripAnsi } from "../utils/ansi.js";
 import { deploymentRef } from "../utils/deployment-ref.js";
+import { readReceipt } from "../utils/run-receipt.js";
 
 export function registerDeployLogsTool(server: McpServer): void {
   server.registerTool(
@@ -14,7 +15,8 @@ export function registerDeployLogsTool(server: McpServer): void {
         "Get recent runtime logs for a deployment from the Varity public API. " +
         "Use this when a developer asks for logs from a live app, or why a new app stopped before it went live: " +
         "then it returns the output saved when the app stopped. " +
-        "If a deploy failed while building, call varity_deploy_status with the deployment: it returns the build error lines.",
+        "Pass deployment_id and run_id for only that attempt's saved build error (last 20 lines at most), not runtime logs. " +
+        "Use varity_deploy_status with the same pair for its outcome.",
       inputSchema: {
         deployment: deploymentRef()
           .optional()
@@ -27,10 +29,12 @@ export function registerDeployLogsTool(server: McpServer): void {
           .optional()
           .default(100)
           .describe("Maximum number of log lines to return (default: 100)"),
+        run_id: z.string().optional().describe("Exact run UUID. Requires the receipt's durable deployment_id UUID."),
       },
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     },
-    async ({ deployment: name, deployment_id, limit }) => {
+    async ({ deployment: name, deployment_id, limit, run_id }) => {
+      if (run_id !== undefined) return readReceipt({ deployment_id, run_id, deployment: name }, limit ?? 100);
       if (name && deployment_id && name !== deployment_id) {
         return errorResponse("DEPLOYMENT_CONFLICT", "deployment and deployment_id name different apps.", "Pass one of them.");
       }

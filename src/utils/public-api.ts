@@ -15,12 +15,7 @@ const PACKAGE_VERSION = (createRequire(import.meta.url)("../../package.json") as
 /** Returns the upstream public-API bearer for the current call, or null (not signed in). */
 export type CredentialProvider = () => Promise<string | null>;
 
-/**
- * What one tool call runs with (IF-SERVER-FACTORY). `createVarityServer`
- * binds it around every tool callback through `runInCallContext`, so two
- * concurrent calls from different users (hosted mount) never share a
- * credential or client identity.
- */
+/** `createVarityServer` binds each callback independently, isolating concurrent owners and clients. */
 export interface CallContext {
   credentials: CredentialProvider;
   transport: "stdio" | "streamable_http";
@@ -44,11 +39,12 @@ export function withRequestDeadline<T>(deadlineAt: () => number, work: () => T):
   return runInCallContext({ ...currentCall(), deadlineAt }, work);
 }
 
-/**
- * Outside a bound call (direct library use) the stdio deploy-key order
- * applies. `config.ts` reads the filesystem, so it is loaded only here, never
- * by a remote call: a remote server always binds its own provider.
- */
+/** Pin one lookup's credential without changing concurrent calls or later requests. */
+export function withLookupCredential<T>(key: string, work: () => T): T {
+  return runInCallContext({ ...currentCall(), credentials: async () => key }, work);
+}
+
+/** Lazy stdio fallback only: remote calls always bind a provider, never the filesystem. */
 const stdioCredentials: CredentialProvider = async () => (await import("./config.js")).getApiKey();
 
 function currentCall(): CallContext {
@@ -281,10 +277,7 @@ async function withBillingCopy(err: VarityPublicApiError): Promise<VarityPublicA
   return new VarityPublicApiError(message, err.code, err.status, action, err.served, err.retryAfterSeconds);
 }
 
-/**
- * A served action that names a raw HTTP route (`GET /api/...`) is an
- * instruction an MCP agent cannot follow: the agent calls tools, not routes.
- */
+/** Agents call tools, not raw HTTP routes. */
 const RAW_ROUTE = /\b(?:GET|POST|PATCH|PUT|DELETE)\s+\/api\//;
 function agentAction(action: string | undefined): string | undefined {
   return action && RAW_ROUTE.test(action) ? undefined : action;
@@ -347,7 +340,9 @@ export interface PublicApiRequestOptions {
   body?: unknown;
   /** Sent as `Idempotency-Key`; machine mutations require one. */
   idempotencyKey?: string;
-  /** A public read (no auth): sent without a key, so it works before sign-in. */
+  /** Receipt lookups require an uninterrupted 200, with no redirects. */
+  exactRead?: boolean;
+  /** A public read without a key. */
   anonymous?: boolean;
   /** A public read that carries the key when one is configured, else is anonymous. */
   keyOptional?: boolean;
@@ -385,7 +380,7 @@ async function sendRequest<T>(
     if (!RESERVED_HEADERS.has(name.toLowerCase())) headers[name] = value;
   }
   // Checked here, after the last wait before the request: nobody sees its answer, so a retry would pay twice.
-  if (options.paid && callSignal()?.aborted) {
+  if ((options.paid || options.exactRead) && callSignal()?.aborted) {
     throw new VarityPublicApiError("The client ended this call, so this request was not sent.", "CALL_ENDED");
   }
   const body = options.raw ? options.raw.data : options.body === undefined ? undefined : JSON.stringify(options.body);
@@ -398,12 +393,18 @@ async function sendRequest<T>(
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), Math.min(left, options.timeoutMs ?? PUBLIC_API_GET_TIMEOUT_MS));
   try {
+    const cancelled = options.exactRead && callSignal();
+    const signal = cancelled ? AbortSignal.any([controller.signal, cancelled]) : controller.signal;
     const res = await fetch(`${INFRASTRUCTURE.GATEWAY}${path}`, {
-      method, headers, body: body as BodyInit | undefined, signal: controller.signal, redirect: options.redirect,
+      method, headers, body: body as BodyInit | undefined, signal, redirect: options.redirect,
     });
     const data = await res.json().catch(() => ({}));
+    if (options.exactRead) signal.throwIfAborted();
+    if (options.exactRead && res.ok && res.status !== 200) throw new VarityPublicApiError("Unexpected response.", "INVALID_READ");
     if (!res.ok) {
-      const body = data as { code?: string; error?: unknown; message?: string; action?: string };
+      const body = (data ?? {}) as { code?: string; error?: unknown; message?: string; action?: string };
+      if (options.exactRead) throw new VarityPublicApiError("Receipt read failed.",
+        typeof body.code === "string" ? body.code : "VARITY_API_ERROR", res.status);
       // Some services answer `{error: "<code>"}`; a snake_case token is a code, prose is not.
       const errorCode = typeof body.error === "string" && /^[a-z][a-z0-9_]*$/.test(body.error) ? body.error : undefined;
       const code = body.code ?? errorCode ?? "VARITY_API_ERROR";
@@ -423,6 +424,7 @@ async function sendRequest<T>(
     }
     return data as T;
   } catch (err) {
+    if (options.exactRead && callSignal()?.aborted) throw new VarityPublicApiError("The client ended this call.", "CALL_ENDED");
     if (err instanceof VarityPublicApiError) throw err;
     throw new VarityPublicApiError(
       "Could not reach the Varity API.",
@@ -449,6 +451,13 @@ export async function publicApiRequest<T>(
 
 export async function publicApiGet<T>(path: string): Promise<T> {
   return publicApiRequest<T>("GET", path);
+}
+
+/** Receipt reads never redirect or enrich a refusal with another GET to pricing. */
+export function receiptGet<T>(resource: "run" | "deployment" | "build", id: string, timeoutMs?: number): Promise<T> {
+  if (!isDeploymentId(id)) throw new VarityPublicApiError("Expected a UUID.", "INVALID_READ");
+  const path = resource === "deployment" ? id : `runs/${id}${resource === "build" ? "/logs" : ""}`;
+  return sendRequest<T>("GET", `/api/deployments/${path}`, { redirect: "error", exactRead: true, timeoutMs });
 }
 
 export async function listDeployments(): Promise<PublicDeployment[]> {
@@ -506,16 +515,8 @@ export interface PublicRunAcceptance {
   [key: string]: unknown;
 }
 
-/**
- * One create through an `Idempotency-Key` generated per call (never derived
- * from the request: REGRESSIONS-LEDGER R839). A 504
- * `deploy_acceptance_unconfirmed` means the gateway cannot tell whether the
- * create was accepted; exactly one resend with the same key returns the
- * existing operation and never starts a second one (gateway #857); the served
- * `idempotency_key` is used when present. Any other
- * failure, or a second 504, is returned unchanged.
- */
-/** `timeoutMs`, when given, bounds the whole create: the confirming resend gets only what is left. */
+/** Per-call key (R839); confirm a 504 deploy_acceptance_unconfirmed once with the same key
+ * (#857). `timeoutMs` bounds the whole create: the resend gets only what is left. */
 async function idempotentCreate<T>(path: string, body: unknown, keyPrefix: string, timeoutMs?: number): Promise<T> {
   const idempotencyKey = `${keyPrefix}:${randomUUID()}`;
   const startedAt = Date.now();
@@ -717,7 +718,7 @@ export async function queueHostedRepositoryDeletion(
 /**
  * `POST /api/deployments/:id/source-revision {commit}` with `X-Varity-Approval-Id`
  * (a `deploy_revision` approval for `deployment:<id>` and this commit) — 202
- * `{id, app_name, subdomain, status: "redeploying", commit_sha, run_id, status_url}`.
+ * `{id, deployment_id, app_name, subdomain, status: "redeploying", commit_sha, run_id, status_url}`.
  * Deploys the commit of a dynamic app in place, keeping its saved settings and
  * attached keys (gateway public-api.ts `deploySourceRevision`). Never retried here.
  */

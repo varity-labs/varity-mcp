@@ -138,6 +138,15 @@ The URL comes from `varity_deploy_status` and the monthly maximum from `varity_c
 
 ## Tools
 
+**Resume a deploy after reconnecting.** Save `data.deployment_id` and `data.run_id`
+from the acceptance response. Pass those two lowercase, dashed UUIDs together to
+`varity_deploy_status` or `varity_deploy_logs`, signed in to the same account.
+Do not substitute `id` (it can differ), an app name or a path.
+Status reports that attempt's outcome separately from `current.run_id` and
+`current.serving_status`. A successful run doesn't prove which version is serving.
+Logs return only that run's saved build error (up to 20 lines), or say none
+was recorded. Omit `run_id` to check the deployment or its current logs instead.
+
 | Tool | What it does |
 |---|---|
 | `varity_search_docs` | Search the Varity documentation |
@@ -153,7 +162,7 @@ The URL comes from `varity_deploy_status` and the monthly maximum from `varity_c
 | `varity_create_repo` | Create a GitHub repository and push the project |
 | `varity_deploy` | Deploy the current project to production. Before it creates a new app it states the price, when billing starts and the balance hold, and asks you; nothing is sent until you agree. An editor that can show the question always shows it; one that cannot gets the same text back and calls again with `confirm: true` and the agreed prices from that answer. It asks in the same way before it replaces a live app (`confirm_replace: true` and the agreed price), and names the highest plan price the new code can lead to. Hosted MCP takes a public GitHub repository or a prebuilt image. In a local editor, you can also give the project folder's absolute path. With your permission, Varity may save a private copy if available and keep it until you delete the deployment. |
 | `varity_deploy_status` | Check the status of a deployment: the current step and time so far while it deploys, how long it took once live, and the last lines of the build error when a build failed |
-| `varity_deploy_logs` | Read runtime logs |
+| `varity_deploy_logs` | Read current runtime logs or a specific run's saved build error |
 | `varity_deployment_metrics` | Read the measured CPU, memory, GPU, network, storage, request and latency numbers of a deployment, and the CPU, memory, network and storage of each attached database. A value that was not measured is `null` with a reason, never zero |
 | `varity_delete_deployment` | Request deletion; poll `varity_deploy_status` until it is deleted and billing is stopped. If Varity saved a private copy of a folder for this app, that copy is deleted too. |
 | `varity_show_deployment` | Show a deployment as a card with its monthly price, status steps and live URL. Only on the hosted toolset that the Varity gateway serves; this stdio package does not register it |
