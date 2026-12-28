@@ -1,0 +1,151 @@
+# Offline release journey check
+
+Run before publication and again **after** aligning the published consumers:
+
+```sh
+node scripts/release-journeys.mjs candidate < candidate-evidence.json
+node scripts/release-journeys.mjs published < published-evidence.json
+```
+
+Exit 0 means the supplied records reconcile, **not permission to publish**.
+Keep the [release guards and live receipt](../ARCHITECTURE.md#verification).
+An independent reviewer must open the original registrations, transcripts,
+observations and release records and verify actor authority, client eligibility,
+grades, clock, exceptions, cleanup, and the actual installed bytes. In particular,
+seeing an older deployed pin is not a trial of the candidate. A JSON label cannot
+prove that a client was real, that the person consented or that a seal was issued
+before the run. Never give the evaluator credentials, transcripts or customer data.
+
+## Custody and encoding
+
+1. A separate custodian reviews and freezes the prior cohort summaries (including
+   failures), identities, applicable cells, exceptions and drawn attempts **before**
+   collecting observations. Keep both snapshots and their hashes outside this
+   repository, separate from the observed evidence. Register a fresh cohort for a
+   phase or artifact change. Do not edit away unsuccessful or interrupted trials.
+2. The release reviewer supplies `JOURNEY_INVENTORY_SHA256` and
+   `JOURNEY_HISTORY_SHA256` in the process environment **from those independent
+   records**, not by hashing the submission. Both are mandatory. The initial
+   reviewed history is `[]` (SHA256
+   `4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945`).
+   No receipt or trial is stored or fetched by this command.
+3. Send `{inventory, history, observed, observations}` on stdin, maximum 16 MiB,
+   UTF-8 compact `JSON.stringify` output, optional surrounding whitespace.
+   No extra or duplicate keys. Every object digest below is lowercase SHA256 of
+   the UTF-8 `JSON.stringify` bytes of that object alone, preserving key order,
+   without a newline. Do not reorder sealed objects. Use opaque aliases matching
+   `[a-z][a-z0-9-]{0,63}` for IDs, never personal identifiers. Times are UTC ISO
+   timestamps with seconds, optionally three fractional digits, ending in `Z`.
+
+## Example input
+
+This JavaScript constructs one illustrative input using synthetic values. It **must
+fail** (one task, expired window, no external seals). See
+[`test/release-journeys.mjs`](../test/release-journeys.mjs) for full offline
+fixtures. Only the four projected registration fields come from the Ops draw;
+do not include actor or grader text.
+
+```js
+import { createHash } from "node:crypto";
+const shipping = {
+  commit: "a".repeat(40), version: "0.1.0", tarball: "1".repeat(64),
+  dependencies: "2".repeat(64), catalog: "3".repeat(64), gateway: "b".repeat(40),
+  pins: { plugin: "0.1.0", gateway: "0.1.0", portal: "0.1.0" },
+  registry: { name: "io.github.varity-labs/varity-mcp", package: "@varity-labs/mcp",
+    version: "0.1.0", integrity: `sha512-${Buffer.alloc(64, 1).toString("base64")}` },
+};
+const intended = { ...shipping, commit: "c".repeat(40), version: "0.2.0",
+  tarball: "4".repeat(64), registry: null };
+const registration = {
+  schema: "journey-pre-registration/3", scenario_id: "p7b-free-mcp-hosted-2940f9c2",
+  drawn_at: "2026-12-28T17:00:00Z",
+  tuple: { persona: "P7", tier: "free", entry_point: "mcp-hosted" },
+};
+const binding = {
+  id: "run-one", scenario_id: registration.scenario_id, surface: "claude",
+  visit: "first", phase: "candidate",
+  artifact: createHash("sha256").update(JSON.stringify(intended)).digest("hex"),
+  client: "claude-web", version: "1.2.3", operator: "walker", grader: "reviewer",
+  actor: "human", humanOnly: false,
+};
+const inventory = {
+  phase: "candidate", shipping, intended, lastAccepted: null, custodian: "keeper",
+  sealedAt: "2026-12-28T17:01:00Z", expiresAt: "2026-12-28T17:04:00Z",
+  attempts: [{ binding, registration, tasks: ["T1"] }], exceptions: [],
+};
+const observations = [{
+  binding, at: "2026-12-28T17:03:00Z", source: "real-client", evidence: "5".repeat(64),
+  status: "passed", failure: null,
+  steps: [{ task: "T1", observed: 1, seq: 6, elapsedMs: 2000, costMicros: 0,
+    retries: 0, approvals: 1, switches: 1, prompts: 1, actions: 2, tools: 1,
+    clarity: true, plainLanguage: true, recovery: "none" }],
+}];
+console.log(JSON.stringify({ inventory, history: [], observed: intended, observations }));
+```
+
+In real submissions `observed` and each observation's `binding` come from
+independent inspection, not by copying expected fields as in this illustration.
+
+## Record rules
+
+* **Identity:** `shipping` is the published baseline; `lastAccepted` is the latest
+  accepted history identity, explicitly `null` only if none. `intended` and
+  `observed` must agree exactly. Use 40 lowercase hex for source and serving
+  gateway commits; 64 for tarball, locked dependency and tool catalog SHA256s.
+  Versions are exact `major.minor.patch` (1–8 digits per part, no padding).
+  Candidate registry is `null`; deployed consumer pins may still be older.
+  Published requires the latest accepted candidate's source, version, bytes,
+  dependencies and catalog, all three pins at that version, and the illustrated
+  registry identifiers, matching version and npm SHA512 integrity (base64).
+  Verify integrity against the accepted pack independently.
+* **Attempts:** 1–10,000. Each Ops `journey-pre-registration/3` projection must
+  have been drawn by `sealedAt`; keep the original hypothesis and abandonment
+  criteria separately. Use the actual lowercase persona-variant, tier, entry
+  point and eight-hex suffix in `scenario_id`. One distinct scenario, attempt
+  ID and transcript digest per trial, including across history. Bind the digest
+  of the whole intended identity, client/version, distinct operator, grader and
+  custodian, and `actor` (`human` or `model`). `humanOnly` must flag any human
+  requirement, including a fresh-browser consent even on return, card entry,
+  top-up or paid checkout. Reserve first T2, T8, P6 native review and P7 native
+  mobile trials for humans. A model must still use the real client.
+* **Coverage:** `mcp-stdio` → `bare`; `plugin` → `full` or `standalone`;
+  `mcp-hosted` → `claude` or `chatgpt`. Hosted client names end in `-web` or
+  `-mobile` on the matching surface. Local clients: `cursor`, `vscode`,
+  `vscode-insiders`, `windsurf`, `claude-code`, `claude-desktop`, `codex`,
+  `opencode`. Cross each surface with P1–P7, `brand-new`/`free`/`paid`,
+  `first`/`returning` and T0–T10/E1–E10. Each attempt plans 1–21 unique tasks.
+  Require three independent successes for T1, T2, T3, T4 and T10, one for
+  each other cell, no failed trials. One unreachable task needs one
+  `{cell:"bare:P1:brand-new:first:E10", reason:"device-incompatible",
+  reviewer:"examiner", evidence:<unique SHA256>}` in the sealed inventory.
+  Other reasons: `unsupported-client`, `tier-ineligible`. Reviewer cannot be
+  custodian, operator or grader. No wildcards, overlap, all-exempt matrix or
+  exemptions for missing access or missing evidence.
+* **Observations:** exactly one per attempt (maximum 10,000), identical binding,
+  `sealedAt < at <= now < expiresAt`. One step per planned task. Evidence is
+  the SHA256 reference to the independently retained record, including literal
+  copy, prompts/actions, step timing, outcomes and failure owner file:line.
+  Counts are integers 0–100,000, elapsed time 1–86,400,000 ms and actual cost
+  0–1,000,000,000 micro-USD. Unknown is not zero. `observed` friction 0–3 and
+  SEQ 1–7 both control: only observed ≤1 and SEQ ≥5 pass. `clarity` attests
+  time to live, cost before commitment, first-time success and secret safety;
+  `plainLanguage` attests the METHOD language check. Both must be true. Error
+  tasks require `recovery:"verified"` (next step, no loss or unexpected charge);
+  other tasks also permit `"none"`.
+* **Outcomes:** `passed` requires `failure:null`. `failed`, `rescued`,
+  `abandoned`, `missing-proof` and `blocked` require e.g.
+  `{stage:"T4",owner:"adapter",recovery:"open"}` (`verified` after recovery).
+  All block the current cohort. Only evidenced `blocked` before start with
+  zero steps counts separately. Missing observations stay in the denominator.
+* **History:** oldest first, up to 1,000 `{phase, artifact, accepted, closedAt,
+  attempts}` cohorts closed by sealing time, each with 1–10,000
+  `{id, scenario_id, evidence, status, failure}` summaries. `artifact` is that
+  cohort's identity digest. `accepted` is a boolean from independent review,
+  never true with failures. Missing-proof evidence may be null. Open recoveries
+  still block; verified prior failures stay counted. No prior success supplies
+  current coverage.
+
+The report contains only fixed reasons, field names and counts. `intentional`
+compares shipping to intended; `drift` compares intended to observed. Exit 1 on
+any unmet gate, malformed record or missing seal. If this evaluator regresses,
+revert it and retain the original records and manual gates. Never waive a gate.
