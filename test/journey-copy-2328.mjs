@@ -215,21 +215,22 @@ const retryAdvice = /try again|trying again|retry|deploy again/i;
 
 for (const toolset of ["local", "remote"]) {
   const options = toolset === "remote" ? { toolset, credentialProvider: async () => "copy-key" } : {};
-  async function summary(args, outcome, run = {}, logs = []) {
-    const row = { id: "op-x", app_name: "shop", status: "failed", run_id: "run-x", outcome };
+  async function summary(args, outcome, run = {}, logs = [], status = run.active_release_id ? "deploying" : "failed") {
+    const row = { id: "op-x", app_name: "shop", status, run_id: "run-x", outcome };
     const calls = [];
     const path = `/api/deployments/${args.deployment_id ?? args.deployment}`;
     const runPath = "/api/deployments/runs/run-x";
     const list = !args.deployment_id && !args.deployment;
     const out = await call("varity_deploy_status", args, {
       "/api/deployments": [200, { deployments: [row] }],
-      [path]: [200, { deployment: { ...row, status: run.active_release_id ? "deploying" : "failed" } }],
+      [path]: [200, { deployment: row }],
       [runPath]: [200, { public_status: "failed", outcome, error_message: "private details", ...run }],
       [`${runPath}/logs`]: [200, { lines: logs }],
     }, calls, options);
     assert.deepEqual(calls, list ? [["GET", "/api/deployments"]] :
       [["GET", path], ["GET", runPath], ["GET", `${runPath}/logs`]]);
-    assert.deepEqual(list ? out.data.deployments[0].outcome : out.data.outcome, outcome);
+    const expected = status === "deploying" ? run.outcome ?? outcome : outcome;
+    assert.deepEqual(list ? out.data.deployments[0].outcome : out.data.outcome, expected);
     assert.doesNotMatch(out.message, /private details|provider|reference ID/i);
     if (!logs.length) assert.doesNotMatch(out.message, /[a-z]+_[a-z]+/i);
     return out;
@@ -266,6 +267,23 @@ for (const toolset of ["local", "remote"]) {
     assert.match(message, /If you still want this machine, you can try again/);
     assert.doesNotMatch(message, /will retry|no charge|free|approved/i);
   });
+
+  for (const status of ["failed", "deploying"]) {
+    test(`${toolset}: ${status} row and failed run must agree on machine retry`, async () => {
+      for (const [first, second] of [
+        ["contact_support", "retry"], ["retry", "contact_support"],
+        [null, "retry"], ["retry", null], ["retry", "retry"],
+      ]) {
+        const row = { ...machine, action_code: first };
+        const run = { ...machine, action_code: second };
+        const out = await summary({ deployment_id: "op-x" }, row, { outcome: run }, [], status);
+        assert.deepEqual(out.data.deployment.outcome, status === "deploying" ? run : row);
+        if (first === "retry" && second === "retry") assert.match(out.message, /you can try again/);
+        else assert.doesNotMatch(out.message, retryAdvice);
+        if ([first, second].includes("contact_support")) assert.match(out.message, /Contact Varity support/);
+      }
+    });
+  }
 
   for (const [rowAction, runAction] of [["check_logs", "contact_support"], ["contact_support", "check_logs"]]) {
     test(`${toolset}: saved logs with row ${rowAction} and run ${runAction} do not authorize redeployment`, async () => {

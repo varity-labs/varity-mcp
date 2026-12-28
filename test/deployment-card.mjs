@@ -275,12 +275,21 @@ test("card and summary follow the sealed allocation action, not fault attributio
     diagnostic_code: "machine_access_authoritatively_absent", action_code: "retry",
   };
   try {
-    for (const [outcome, advice] of [
+    const support = { ...machine, action_code: "contact_support" };
+    const missing = { ...machine, action_code: null };
+    for (const [outcome, advice, row, status = "failed"] of [
       [{ ...machine, action_code: "contact_support" }, /Contact Varity support/],
       [{ classification: "platform_failure", stage: "allocation", code: "platform_error",
         diagnostic_code: "size_unavailable", action_code: "contact_support" }, /Contact Varity support.*larger size/],
       [{ ...machine, action_code: null }, /Varity had a problem/],
       [machine, /If you still want this machine, you can try again/],
+      ...["failed", "deploying"].flatMap(state => [
+        [machine, /Contact Varity support/, support, state],
+        [support, /Contact Varity support/, machine, state],
+        [machine, /Varity had a problem/, missing, state],
+        [missing, /Varity had a problem/, machine, state],
+        [machine, /you can try again/, machine, state],
+      ]),
     ]) {
       const calls = [];
       globalThis.fetch = async (url, init) => {
@@ -288,14 +297,14 @@ test("card and summary follow the sealed allocation action, not fault attributio
         calls.push([init.method, path]);
         return { ok: true, status: 200, json: async () => path.includes("/runs/")
           ? { public_status: "failed", outcome, error_message: "private details" }
-          : { deployment: { id: "shop", status: "failed", run_id: "r1" } } };
+          : { deployment: { id: "shop", status, outcome: row, run_id: "r1" } } };
       };
       const result = await client.callTool({ name: "varity_show_deployment", arguments: { deployment_id: "shop" } });
       assert.deepEqual(calls, [["GET", "/api/deployments/shop"], ["GET", "/api/deployments/runs/r1"]]);
       const { failure } = result.structuredContent;
       assert.ok(JSON.parse(result.content[0].text).message.includes(failure));
       assert.doesNotMatch(failure, /private details|provider|reference ID|[a-z]+_[a-z]+/i);
-      if (outcome !== machine) assert.doesNotMatch(failure, /try again|trying again|retry/i);
+      if (outcome !== machine || (row && row !== machine)) assert.doesNotMatch(failure, /try again|trying again|retry/i);
       assert.match(failure, advice);
     }
   } finally {

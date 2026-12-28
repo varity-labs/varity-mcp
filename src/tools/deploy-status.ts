@@ -269,6 +269,13 @@ export async function readRun(runId: string | null): Promise<RunView> {
   }
 }
 
+// Keep recovery evidence private to this read, even when the run replaces the public outcome.
+const replacedOutcomes = new WeakMap<DeploymentRecord, unknown>();
+function observedOutcomes(deployment: DeploymentRecord, run: unknown): Record<string, unknown>[] {
+  const row = replacedOutcomes.has(deployment) ? replacedOutcomes.get(deployment) : deployment.outcome;
+  return [row, run].filter(value => value != null) as Record<string, unknown>[];
+}
+
 /** A later run read can retire a previously observed release. */
 export function applyRun(deployment: DeploymentRecord, run: RunView): void {
   deployment.run_status = run.status;
@@ -283,6 +290,7 @@ export function applyRun(deployment: DeploymentRecord, run: RunView): void {
     if (!retained && !run.serving_status) deployment.serving_status = servingStatus({});
     if (deployment.status === "failed") delete deployment.url;
     else if (run.url) deployment.url = run.url;
+    replacedOutcomes.set(deployment, deployment.outcome);
     deployment.outcome = run.outcome;
   }
   if (run.serving_status) deployment.serving_status = run.serving_status;
@@ -297,14 +305,10 @@ export function applyRun(deployment: DeploymentRecord, run: RunView): void {
 
 async function readDeployments(): Promise<DeploymentRecord[]> {
   const deployments = (await listDeployments()).map(normalizeDeployment);
-  return deployments.sort(
-    (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
-  );
+  return deployments.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
 }
 
-function allowsMachineRetry(value: unknown): boolean {
-  if (!value || typeof value !== "object") return false;
-  const outcome = value as Record<string, unknown>;
+function allowsMachineRetry(outcome: Record<string, unknown>): boolean {
   return outcome.classification === "infrastructure_failure" && outcome.stage === "allocation" &&
     outcome.code === "provider_unreachable" && outcome.diagnostic_code === "machine_access_authoritatively_absent" &&
     outcome.action_code === "retry" && outcome.retryable !== false;
@@ -315,9 +319,7 @@ export function latestRunFailure(deployment: DeploymentRecord, runOutcome: unkno
   const served = deployment.outcome ?? runOutcome;
   const outcome = (served && typeof served === "object" ? served : {}) as Record<string, unknown>;
   const classification = typeof outcome.classification === "string" ? outcome.classification : null;
-  if (deployment.run_status !== "failed" && (classification === null || classification === "succeeded")) {
-    return null;
-  }
+  if (deployment.run_status !== "failed" && (classification === null || classification === "succeeded")) return null;
   const billing = outcome.code === "billing_declined" ? billingDeclineCopy(outcome.diagnostic_code) : null;
   const why = billing ? billing.why :
     classification === "cancelled" ? "The latest deploy was cancelled"
@@ -331,15 +333,15 @@ export function latestRunFailure(deployment: DeploymentRecord, runOutcome: unkno
     : deployment.status === "live" ? "so the app retains its previous release." : "so this run did not deploy.";
   const summary = `${why}, ${result}`;
   if (billing) return `${summary} ${billing.action}`;
-  const runAction = (runOutcome as Record<string, unknown> | null)?.action_code;
-  if (outcome.action_code === "contact_support" || runAction === "contact_support") {
+  const observed = observedOutcomes(deployment, runOutcome);
+  if (observed.some(o => o.action_code === "contact_support")) {
     if (classification === "platform_failure" && outcome.stage === "allocation" &&
         outcome.code === "platform_error" && outcome.diagnostic_code === "size_unavailable") {
       return `${summary} Another attempt with the same size will not help. Contact Varity support, or you can choose a larger size.`;
     }
     return `${summary} Contact Varity support.`;
   }
-  if (deployment.status === "failed" && allowsMachineRetry(outcome) && (runOutcome == null || allowsMachineRetry(runOutcome))) {
+  if (deployment.status === "failed" && observed.length && observed.every(allowsMachineRetry)) {
     return `${summary} If you still want this machine, you can try again.`;
   }
   return summary;
@@ -410,7 +412,6 @@ export function registerDeployStatusTool(server: McpServer, options: { probe: bo
         if (deployment_id) {
           const deployment = normalizeDeployment(await getDeployment(deployment_id));
           const run = await readRun(deployment.run_id);
-          const rowOutcome = deployment.outcome; // applyRun can replace a deploying row's outcome.
           applyRun(deployment, run);
           await probe([deployment]);
 
@@ -427,7 +428,7 @@ export function registerDeployStatusTool(server: McpServer, options: { probe: bo
           }
           if (buildError) {
             message += ` The error is shown below (the last ${buildError.lines.length} line(s) are in build_error.lines).`;
-            const observed = [rowOutcome, run.outcome].filter(value => value != null) as Record<string, unknown>[];
+            const observed = observedOutcomes(deployment, run.outcome);
             if (observed.length && observed.every(o => o.classification === "user_workload_failure" && o.stage === "build" &&
                 o.code === "build_failed" && o.retryable !== false && (o.action_code == null || o.action_code === "check_logs"))) {
               message += " Fix that in the app's code, then deploy again with varity_deploy.";
