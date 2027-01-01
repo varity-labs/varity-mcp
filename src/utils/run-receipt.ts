@@ -82,6 +82,21 @@ function validCompleteness(log: Row) {
   return log.complete === false && log.warning_code === "logs_incomplete" && log.retryable === false;
 }
 
+// Captures can wrap a delimiter, clip its dashes or remove ESC but leave
+// printable SGR parameters. Repair only markers, not the surrounding diagnostics.
+const markerSgr = String.raw`(?:\x1b[\r\n]*)?\[[0-9;:\r\n]*m`;
+const markerGap = String.raw`(?:[ \t\r\n]|${markerSgr})*`;
+const markerWord = (word: string) => [...word].join(markerGap);
+const keyMarker = new RegExp(
+  `-{2,5}${markerGap}(${markerWord("BEGIN")}|${markerWord("END")})` +
+  String.raw`(?:[A-Z \t\r\n]|${markerSgr}){0,64}${markerWord("PRIVATEKEY")}(?:${markerSgr})*-*`, "g"
+);
+
+function normalizeKeyMarkers(text: string) {
+  return text.replace(keyMarker, (_, direction: string) =>
+    `-----${direction.startsWith("B") ? "BEGIN" : "END"} PRIVATE KEY-----`);
+}
+
 async function buildLog(receipt: Receipt, limit: number, key: string) {
   let log: Row;
   try {
@@ -97,7 +112,8 @@ async function buildLog(receipt: Receipt, limit: number, key: string) {
   if (observed != null && (typeof observed !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?(?:Z|[+-]\d\d:\d\d)$/.test(observed)
       || !Number.isFinite(Date.parse(observed)))) return invalid();
   // Keep the opening marker in view even when only the last line was requested.
-  const redacted = redactPublicText(log.lines.map(stripAnsi).join("\n"), [key]);
+  const normalized = normalizeKeyMarkers(log.lines.map(stripAnsi).join("\n"));
+  const redacted = redactPublicText(normalized, [key]);
   // A partial capture can start inside a block. Nothing before an unmatched end is safe.
   const safe = redacted.replace(/^[\s\S]*-----END [A-Z ]*PRIVATE KEY-----/, "[redacted-private-key]");
   const maximum = Math.min(20, limit);

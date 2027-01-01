@@ -265,6 +265,40 @@ test("a conflicting build id must not disclose saved lines", async (t) => {
 
 for (const toolset of ["local", "remote"]) {
   const options = { toolset, credentialProvider: async () => "local-test" };
+  const fragmentBody = "DUMMY_SENTINEL";
+  const diagnostic = "compiler: missing module utils";
+  for (const [name, lines] of [
+    ["split-open", ["-----BEGIN PRI", "VATE KEY-----", fragmentBody]],
+    ["short-end", [fragmentBody, "-----END PRIVATE KEY--"]],
+    ["split-end", [fragmentBody, "-----END PRI", "VATE KEY-----", diagnostic]],
+    ["printable-SGR", [diagnostic, "-----BEGIN PRI[38:2::255:0:0mVATE[0m KEY-----", fragmentBody]],
+    ["split-SGR-open", [diagnostic, "-----BEGIN PRI\x1b[38:2::25", "5:0:0mVATE KEY-----", fragmentBody]],
+    ["split-SGR-end", [fragmentBody, "-----END PRI\x1b", "[38:5:196mVATE KEY-----", diagnostic]],
+    ["split-printable-SGR", [fragmentBody, "-----END PRI[3", "1mVATE KEY-----", diagnostic]],
+    ["split-pair", [diagnostic, "-----BEGIN RSA PRI", "VATE KEY--", fragmentBody, "-----END RSA PRI[31mVATE KEY--", diagnostic]],
+  ]) {
+    test(`${toolset}: ${name} fragment hides the marked body`, async (t) => {
+      const calls = gateway(t, { [run]: failed, [logs]: { ...savedPartial, lines, count: lines.length } });
+      for (const limit of [1, 20]) {
+        const result = await call("logs", { ...receipt, limit }, undefined, options);
+        for (const channel of [result.content[0].text, JSON.stringify(result.structuredContent)]) {
+          assert.ok(!channel.includes(fragmentBody), "fragment exposed synthetic body");
+        }
+        const data = success(result);
+        assert.equal(data.complete, false);
+        assert.ok(data.log_lines.length <= limit);
+        if (limit === 20) assert.deepEqual(data.log_lines.filter(line => line === diagnostic), lines.filter(line => line === diagnostic));
+        assert.deepEqual(calls.splice(0), [["GET", run, "error"], ["GET", logs, "error"]]);
+      }
+    });
+  }
+  test(`${toolset}: ordinary build text remains intact`, async (t) => {
+    const lines = ["-----BEGIN TEST-----", "array[31m: expected value", "-----END TEST-----", diagnostic];
+    gateway(t, { [run]: failed, [logs]: { ...saved, lines, count: lines.length } });
+    const data = success(await call("logs", receipt, undefined, options));
+    assert.deepEqual(data.log_lines, lines);
+    assert.equal(data.complete, true);
+  });
   for (const marker of ["opening", "closing"]) {
     test(`${toolset}: colon SGR inside the ${marker}-only marker cannot expose the saved body`, async (t) => {
       const body = "SYNTHETIC_BODY_SENTINEL";
