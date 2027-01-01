@@ -11,7 +11,7 @@ const REMOTE_BANNED_BUILTINS = new Set(["fs", "fs/promises", "child_process", "o
 const REMOTE_ENTRY = "src/toolsets/remote.ts";
 const CLI_BRIDGE = "src/utils/cli-bridge.ts";
 // Static value imports and re-exports (`import type` / `export type` carry no code).
-const STATIC_IMPORT = /^\s*(?:import|export)\s+(?!type\b)(?:[\s\S]*?\sfrom\s*)?["']([^"']+)["']/gm;
+const STATIC_IMPORT = /^\s*(?:import|export)\s+(?!type\b)(?:(?!["'])[\s\S]*?\sfrom\s*)?["']([^"']+)["']/gm;
 
 /**
  * The remote toolset's static module graph (design d1-hosted §2b): starting at
