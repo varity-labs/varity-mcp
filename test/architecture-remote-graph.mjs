@@ -59,6 +59,26 @@ test("reaching the CLI bridge fails the check, and type-only imports are ignored
   }
 });
 
+const CHILD = 'import { spawn } from "node:child_process";\nexport const s = spawn;\n';
+const OK = "export const ok = 1;\n";
+for (const [name, entry, expected] of [
+  ["a bare builtin import before another import", 'import "node:fs";\nimport { ok } from "../utils/ok.js";\n', ["src/toolsets/remote.ts imports node:fs"]],
+  ["a bare local import before another import", 'import "../utils/child.js";\nimport { ok } from "../utils/ok.js";\n', ["src/utils/child.ts imports node:child_process"]],
+  ["a multi-line named import", 'import {\n  s,\n} from "../utils/child.js";\n', ["src/utils/child.ts imports node:child_process"]],
+  ["export * from", 'export * from "../utils/child.js";\n', ["src/utils/child.ts imports node:child_process"]],
+  ["a default plus named import", 'import d, { s } from "../utils/child.js";\n', ["src/utils/child.ts imports node:child_process"]],
+  ["import type is skipped", 'import type { T } from "../utils/child.js";\nimport { ok } from "../utils/ok.js";\n', []],
+]) {
+  test(`static imports: ${name}`, () => {
+    const root = fixture({ "src/toolsets/remote.ts": entry, "src/utils/child.ts": CHILD, "src/utils/ok.ts": OK });
+    try {
+      assert.deepEqual(remoteGraphViolations(root), expected);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+}
+
 test("a missing remote toolset entry is itself a violation", () => {
   const root = fixture({ "src/server.ts": "export {};\n" });
   try {

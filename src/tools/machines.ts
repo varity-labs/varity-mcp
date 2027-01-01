@@ -24,7 +24,7 @@ import { INFRASTRUCTURE } from "../utils/config.js";
  *   `Idempotency-Key` (8–128 chars). The caller supplies their own SSH PUBLIC key: Varity never holds a private key, so a
  *   machine created without the caller's key is unreachable to them.
  * - delete = `DELETE /api/machines/:id`, then polls `GET /api/machines/:id`
- *   until `billing.state` is `stopped` (CANON §2d: an accepted DELETE is not a
+ *   until `billing.state` is `stopped` (an accepted DELETE is not a
  *   stopped bill), bounded by the delete operation's own
  *   `execution_deadline_at` from the 202 (no copied budget here). An unread
  *   billing state stays `null` (unobserved); an unread deadline means one read.
