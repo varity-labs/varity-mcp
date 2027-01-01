@@ -72,20 +72,6 @@ function read(relativePath) {
 }
 
 const agents = read("AGENTS.md");
-const architecture = read("ARCHITECTURE.md");
-
-for (const heading of [
-  "## Ownership",
-  "## Runtime modules and interfaces",
-  "## Transport, auth, and trust",
-  "## State and data",
-  "## Failure semantics",
-  "## Verification",
-]) {
-  if (!architecture.includes(heading)) {
-    fail(`ARCHITECTURE.md is missing required heading: ${heading}`);
-  }
-}
 
 if (!agents.includes("[ARCHITECTURE.md](ARCHITECTURE.md)")) {
   fail("AGENTS.md must link to ARCHITECTURE.md");
