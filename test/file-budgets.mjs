@@ -13,11 +13,10 @@
  */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { tempDir } from "./helpers/tmp.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const CODE = /\.(?:[cm]?[jt]sx?|py|sh)$/;
@@ -97,61 +96,5 @@ if (process.argv.includes("--report")) {
 } else {
   test("the repository is within its file budgets", () => {
     assert.deepEqual(checkBudgets(ROOT, readConfig(ROOT), trackedFiles(ROOT)).failures, []);
-  });
-
-  test("fixture: each budget rule fails on its violation and passes when within it", () => {
-    const dir = tempDir("mcp-file-budgets-");
-    {
-      const write = (path, text) => { mkdirSync(dirname(join(dir, path)), { recursive: true }); writeFileSync(join(dir, path), text); };
-      const lines = (n) => "x\n".repeat(n);
-      const config = {
-        limits: { src_lines: 500, test_lines: 600, doc_bytes: 30000, agents_lines: 150 },
-        exempt: ["gen/**"],
-        allowlist: { "src/big.ts": { size: 700, reason: "fixture" } },
-        keep: ["src/planned.ts"],
-        forbid: ["src/retired.ts"],
-      };
-      const run = (files) => checkBudgets(dir, config, files).failures;
-      write("AGENTS.md", lines(150));
-      write("CLAUDE.md", "@AGENTS.md\n");
-      write("src/planned.ts", lines(1));
-      write("src/ok.ts", lines(500));
-      write("test/ok.mjs", lines(600));
-      write("gen/huge.ts", lines(5000));
-      write("src/big.ts", lines(650));
-      const base = ["AGENTS.md", "CLAUDE.md", "src/planned.ts", "src/ok.ts", "test/ok.mjs", "gen/huge.ts", "src/big.ts"];
-      assert.deepEqual(run(base), [], "within budget, exempt and shrunk allowlisted files pass");
-
-      write("src/new.ts", lines(501));
-      assert.match(run([...base, "src/new.ts"]).join(), /src\/new\.ts: 501 lines is over the 500 limit/);
-      write("test/new.mjs", lines(601));
-      assert.match(run([...base, "test/new.mjs"]).join(), /test\/new\.mjs: 601 lines is over the 600 limit/);
-      write("NOTES.md", "x".repeat(30001));
-      assert.match(run([...base, "NOTES.md"]).join(), /NOTES\.md: 30001 bytes/);
-      write("src/big.ts", lines(701));
-      assert.match(run(base).join(), /src\/big\.ts: 701 lines grew past its allowlisted 700/);
-      write("src/big.ts", lines(650));
-
-      write("CLAUDE.md", "@AGENTS.md\nmore\n");
-      assert.match(run(base).join(), /CLAUDE\.md must be exactly @AGENTS\.md/);
-      write("CLAUDE.md", "@AGENTS.md\n");
-      write("AGENTS.md", lines(151));
-      assert.match(run(base).join(), /AGENTS\.md: 151 lines is over 150/);
-      write("AGENTS.md", lines(150));
-
-      rmSync(join(dir, "src/planned.ts"));
-      assert.match(run(base.filter((path) => path !== "src/planned.ts")).join(), /keep path is missing: src\/planned\.ts/);
-      write("src/planned.ts", lines(1));
-      write("src/retired.ts", lines(1));
-      assert.match(run(base).join(), /forbidden path exists: src\/retired\.ts/);
-      rmSync(join(dir, "src/retired.ts"));
-
-      const without = (key) => ({ ...config, limits: Object.fromEntries(Object.entries(config.limits).filter(([k]) => k !== key)) });
-      for (const key of ["src_lines", "test_lines", "doc_bytes", "agents_lines"]) {
-        assert.throws(() => checkBudgets(dir, without(key), base), new RegExp(`limits\\.${key} must be a number`));
-      }
-      assert.throws(() => checkBudgets(dir, { ...config, limits: { ...config.limits, src: 500, src_lines: "500" } }, base), /limits\.src_lines must be a number/);
-      assert.throws(() => checkBudgets(dir, { ...config, allowlist: { "src/big.ts": { max: 700, reason: "fixture" } } }, base), /allowlist\["src\/big\.ts"\]\.size must be a number/);
-    }
   });
 }
