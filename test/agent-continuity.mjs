@@ -263,6 +263,28 @@ test("a conflicting build id must not disclose saved lines", async (t) => {
   refused(result, "INVALID_RUN_RESPONSE");
 });
 
+test("a lone key marker broken at any position hides the key", async (t) => {
+  const body = "DUMMY_SENTINEL";
+  const diagnostic = "compiler: missing module utils";
+  const routes = { [run]: failed };
+  gateway(t, routes);
+  const shown = [];
+  for (const type of ["", "RSA ", "OPENSSH "]) {
+    for (const side of ["BEGIN", "END"]) {
+      const marker = `-----${side} ${type}PRIVATE KEY-----`;
+      for (let at = 1; at < marker.length; at++) {
+        const parts = [marker.slice(0, at), marker.slice(at)];
+        const lines = side === "BEGIN" ? [diagnostic, ...parts, body] : [body, ...parts, diagnostic];
+        routes[logs] = { ...savedPartial, lines, count: lines.length };
+        const { data } = (await call("logs", { ...receipt, limit: 20 })).structuredContent;
+        if (data.log_lines.join().includes(body)) shown.push(parts);
+        assert.ok(data.log_lines.includes(diagnostic));
+      }
+    }
+  }
+  assert.deepEqual(shown, []);
+});
+
 for (const toolset of ["local", "remote"]) {
   const options = { toolset, credentialProvider: async () => "local-test" };
   const fragmentBody = "DUMMY_SENTINEL";

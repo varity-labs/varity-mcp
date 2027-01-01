@@ -88,7 +88,7 @@ const markerSgr = String.raw`(?:\x1b[\r\n]*)?\[[0-9;:\r\n]*m`;
 const markerGap = String.raw`(?:[ \t\r\n]|${markerSgr})*`;
 const markerWord = (word: string) => [...word].join(markerGap);
 const keyMarker = new RegExp(
-  `-{2,5}${markerGap}(${markerWord("BEGIN")}|${markerWord("END")})` +
+  `(?:-${markerGap}){2,5}(${markerWord("BEGIN")}|${markerWord("END")})` +
   String.raw`(?:[A-Z \t\r\n]|${markerSgr}){0,64}${markerWord("PRIVATEKEY")}(?:${markerSgr})*-*`, "g"
 );
 
